@@ -82,6 +82,28 @@ GERMAN = {
     68: 'CarPlay Einstellungen.',
     69: 'Android Auto Einstellungen.',
     79: 'CarPlay / Android Auto Einstellungen.',
+    100: 'Automatisch verbinden',
+    101: 'BACK halten zum Anzeigen',
+    102: 'Info-Einblendung anzeigen',
+    103: 'Vollbildanzeige *',
+    104: 'Software-Decoder nutzen *',
+    105: 'Bildrate begrenzen *',
+    106: 'Bildrate anzeigen',
+    107: 'Lautstaerke anzeigen',
+    108: 'Grosse Info-Einblendung',
+    109: 'Alternative Position',
+    110: 'Abgerundete Ecken',
+    111: 'Bluetooth beibehalten *',
+    112: 'TEL zu CarPlay ohne BT',
+    113: 'Favoriten vor Anrufliste',
+    114: 'BMW-Symbol -> Favorit 8',
+    115: 'Audioquelle wiederherstellen',
+    116: 'Interaktion debuggen',
+    117: 'Fahrzeug-Raddrehzahl',
+    118: 'CarPlay kompakte Skalierung',
+    119: 'Navigation im Tacho',
+    120: 'Fahrzeug-GPS',
+    121: 'Naviansagen verstaerken',
 }
 ENGLISH = {
     1: 'CarPlay / Android Auto',
@@ -151,6 +173,119 @@ ENGLISH = {
     68: 'CarPlay Settings.',
     69: 'Android Auto Settings.',
     79: 'CarPlay / Android Auto Settings.',
+    100: 'Connect automatically',
+    101: 'Hold BACK to show',
+    102: 'Show info overlay',
+    103: 'Full screen display *',
+    104: 'Use software decoder *',
+    105: 'Limit frame rate *',
+    106: 'Show frame rate',
+    107: 'Display volume changes',
+    108: 'Use large info overlay',
+    109: 'Alternative overlay position',
+    110: 'Prefer rounded corners',
+    111: 'Maintain Bluetooth *',
+    112: 'TEL to CarPlay when BT off',
+    113: 'Favourites before Recent calls',
+    114: 'BMW to favourite 8',
+    115: 'Restore audio source',
+    116: 'Debug interaction',
+    117: 'Use car wheel speed',
+    118: 'CarPlay wide-view scaling',
+    119: 'Cluster navigation',
+    120: 'Use car GPS',
+    121: 'Boost navigation prompts',
+}
+CHINESE = {
+    1: 'CarPlay / Android Auto',
+    2: '请通过 USB 连接手机',
+    3: '未连接手机',
+    4: '正在启动...',
+    5: '设备已连接',
+    6: '请重新插拔手机',
+    7: '不支持此设备',
+    8: '服务未运行',
+    9: '请仅连接一台手机',
+    10: '画面模式',
+    11: '分屏显示',
+    12: '全宽显示',
+    13: '提示：16:9 + 分屏',
+    14: '宽屏显示略柔和',
+    15: '切换前请拔出手机',
+    16: '分屏显示（当前）',
+    17: '全宽显示（当前）',
+    18: '画面模式已保存',
+    19: '重启服务',
+    20: '正在重启服务',
+    21: '重启车机系统',
+    22: '确定立即重启主机？',
+    23: '立即重启',
+    24: '正在重启主机...',
+    25: '开机 30 秒后可用',
+    26: '重启已在进行中',
+    27: '请重新打开此页面',
+    28: '无法连接网关',
+    29: '主机拒绝重启请求',
+    30: '网关无响应',
+    31: '开机自启：开',
+    32: '开机自启：关',
+    33: '设置已保存',
+    34: '开机自启',
+    35: '启动时显示浮层：开',
+    36: '启动时显示浮层：关',
+    37: '启动时显示浮层',
+    38: '解码器：软件解码',
+    39: '解码器：硬件解码',
+    40: '解码器',
+    41: '浮层尺寸：全宽',
+    42: '浮层尺寸：小号',
+    43: '浮层尺寸：仅行程',
+    44: '浮层尺寸：仅车辆',
+    45: '浮层尺寸',
+    46: '请重启车机系统',
+    50: '设置',
+    51: '高级设置',
+    52: '恢复默认',
+    53: '确定恢复所有默认设置？',
+    54: '是',
+    55: '否',
+    56: '重启主机',
+    57: 'CarPlay',
+    58: 'Android Auto',
+    59: '切换手机音频',
+    60: '切换 CarPlay 音频',
+    61: '切换 Android Auto 音频',
+    62: 'CarPlay 设置',
+    63: 'Android Auto 设置',
+    64: 'NAV 键打开手机导航',
+    65: 'NAV 键打开 CarPlay 导航',
+    66: 'NAV 键打开 AA 导航',
+    67: '按 OPTION 键进入',
+    68: 'CarPlay 设置',
+    69: 'Android Auto 设置',
+    79: 'CarPlay / AA 设置',
+    100: '自动连接',
+    101: '长按 BACK 切回画面',
+    102: '显示行车信息',
+    103: '全屏显示 *',
+    104: '软件视频解码 *',
+    105: '限制 30 帧 *',
+    106: '显示帧率',
+    107: '显示音量提示',
+    108: '大号行车信息',
+    109: '行车信息侧边显示',
+    110: '圆角画面',
+    111: '保留原车蓝牙通话 *',
+    112: 'TEL 键打开手机电话',
+    113: '仪表优先收藏联系人',
+    114: '车标映射到快捷键 8',
+    115: '断开后恢复原音源',
+    116: '隐藏画面调试',
+    117: '使用原车轮速',
+    118: '高精宽屏缩放',
+    119: '仪表盘导航显示',
+    120: '使用原车 GPS',
+    121: '导航播报音量增强',
 }
 # The status lines once more for the full-screen page (state 13, iDrive's TerminalUI type; user 2026-12-04): there an
 # element of iDrive's covers the line's start, so these copies start with HOLD_PAD spaces. Ids HOLD_FIRST.. in the
@@ -158,19 +293,27 @@ ENGLISH = {
 HOLD_PAD = 30   # 20 until 2026-12-04 (car: "Device connected" lost its "Devi")
 HOLD_FIRST = 70
 HOLD_STATUS = (2, 3, 4, 5, 6, 7, 8, 9, 46)
-for texts in (GERMAN, ENGLISH):
+for texts in (GERMAN, ENGLISH, CHINESE):
     for i, base in enumerate(HOLD_STATUS):
         texts[HOLD_FIRST + i] = ' ' * HOLD_PAD + texts[base].strip() if texts[base].strip() else texts[base]
     # the two lines under the status, where the settings are (user 2026-12-04; aa_entry_plugin.cpp kTxtHint*): "Press
     # OPTION for" (67), then "CarPlay Settings." / Android Auto / both (68 / 69 / 79, by the phone); padded alike
     for i in (67, 68, 69, 79):
         texts[i] = ' ' * HOLD_PAD + texts[i]
-languages = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru']
+languages = [
+    'de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru',
+    'zh', 'zh-CN', 'zh-TW', 'zh-HK', 'zh-Hans', 'zh-Hant', 'zh_CN',
+]
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Texts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
     for language in languages:
-        texts = GERMAN if language == 'de' else ENGLISH
+        if language == 'de':
+            texts = GERMAN
+        elif language.startswith('zh'):
+            texts = CHINESE
+        else:
+            texts = ENGLISH
         body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(texts.items()))
-        archive.writestr(language + '.txt', body)
+        archive.writestr(language + '.txt', body.encode('utf-8'))
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Images.zip', 'w'):
     pass
 print('Local package resources created:', output)

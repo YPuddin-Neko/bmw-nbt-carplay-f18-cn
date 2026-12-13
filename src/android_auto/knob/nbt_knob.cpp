@@ -2754,6 +2754,16 @@ kombi::Info phone(kombi::Info i) {
 }
 
 // --- phone ---
+bool clusterLangEn() {
+    static int cached = -1;
+    if (cached < 0) {
+        const char* e = getenv("NBT_CLUSTER_LANG");
+        cached = (e && !strcmp(e, "en")) ? 1 : 0;
+    }
+    return cached != 0;
+}
+const char* clTxt(const char* zh, const char* en) { return clusterLangEn() ? en : zh; }
+
 void phoneList(bool favs) {
     const char* const path = favs ? "/fs/ram3/nbt-cp-favourites" : "/fs/ram3/nbt-cp-recents";
     std::string s;
@@ -2769,42 +2779,42 @@ void phoneList(bool favs) {
                 f[1].empty() ? std::string("-") : "dial " + f[1]);
     }
     if (g_cur.rows.empty()) {   // the iPhone sent no list (car 2026-12-03: none came): what works without one
-        addText("Redial", "redial");
-        addText("Phone app", "phoneapp");
-        addText(favs ? (have ? "No favourites" : "Favourites not available")
-                     : (have ? "No recent calls" : "Recent calls not available"), "");
+        addText(clTxt("重拨", "Redial"), "redial");
+        addText(clTxt("打开电话", "Phone app"), "phoneapp");
+        addText(favs ? (have ? clTxt("无收藏联系人", "No favourites") : clTxt("无法获取收藏列表", "Favourites not available"))
+                     : (have ? clTxt("无最近通话", "No recent calls") : clTxt("无法获取通话记录", "Recent calls not available")), "");
     }
     g_cur.focus = 1;
 }
 std::string callName() {
     if (!g_call.name.empty()) return g_call.name;
-    return g_call.number.empty() ? "Unknown number" : g_call.number;
+    return g_call.number.empty() ? clTxt("未知号码", "Unknown number") : g_call.number;
 }
 void ringList() {
     begin(kRing, phone(kombi::callInfo(2)), 0);
     addText(callName(), "");
-    addText("Accept", "accept");
-    addText("Reject", "reject");
+    addText(clTxt("接听", "Accept"), "accept");
+    addText(clTxt("拒接", "Reject"), "reject");
     g_cur.focus = 2;
 }
 void dialList() {
     begin(kDial, phone(kombi::callInfo(3)), 0);
     addText(callName(), "");
-    addText("Dialling number\xe2\x80\xa6", "");
-    addText("Hang up", "hangup");
+    addText(clTxt("正在拨号...", "Dialling number\xe2\x80\xa6"), "");
+    addText(clTxt("挂断", "Hang up"), "hangup");
     g_cur.focus = 3;
 }
 void callList() {
     begin(kCall, phone(kombi::callInfo(3)), kTimeoutMs);
     if (!g_call.name.empty()) addText(g_call.name, "");
     if (!g_call.number.empty() || g_call.name.empty()) addText(g_call.number.empty() ? callName() : g_call.number, "");
-    addText("Hang up", "hangup");
+    addText(clTxt("挂断", "Hang up"), "hangup");
     g_cur.focus = (unsigned)g_cur.rows.size();
 }
 void endedList() {
     begin(kEnded, phone(kombi::callInfo(1)), kEndedMs);
     addText(callName(), "");
-    addText("Call ended", "");
+    addText(clTxt("通话已结束", "Call ended"), "");
 }
 // a command for the iPhone (nbt_carplay, cp_iap2.c)
 void command(const std::string& c) {
@@ -2881,22 +2891,23 @@ void overlaySet(int mode) {
 }
 void menuList(unsigned focus) {
     begin(kMenu, kombi::stationListInfo(), kTimeoutMs);
-    std::string avg = "Start average";   // the texts: user 2026-12-03
+    std::string avg = clTxt("开始测算均速", "Start average");
     if (access("/fs/ram3/nbt-aa-avgspeed", F_OK) == 0) {
         std::string v;   // nbt_decoder: the average so far, once a second ("--" before the first second)
         readText("/fs/ram3/nbt-aa-avgspeed-now", v);
         v = split(v, '\n')[0];
         char b[16] = "--";
         if (!v.empty() && v[0] != '-') snprintf(b, sizeof(b), "%.0f", atof(v.c_str()));
-        avg = std::string("Average ") + b + " km/h";
+        avg = std::string(clTxt("均速 ", "Average ")) + b + " km/h";
     }
     add(kombi::stationRow(avg), "avg");
-    add(kombi::stationRow("Trip"), "mode 0");
-    add(kombi::stationRow("Vehicle"), "mode 1");
-    add(kombi::stationRow("Hidden"), "mode 2");
-    add(kombi::stationRow("Large"), "mode 3");
+    add(kombi::stationRow(clTxt("行程信息", "Trip")), "mode 0");
+    add(kombi::stationRow(clTxt("车辆状态", "Vehicle")), "mode 1");
+    add(kombi::stationRow(clTxt("隐藏浮层", "Hidden")), "mode 2");
+    add(kombi::stationRow(clTxt("大号浮层", "Large")), "mode 3");
     const bool alt = access(rt("decoder.altoverlay").c_str(), F_OK) == 0;
-    add(kombi::stationRow(alt ? "Alt. position: on" : "Alt. position: off"), "alt");
+    add(kombi::stationRow(alt ? clTxt("备选位置：开", "Alt. position: on")
+                              : clTxt("备选位置：关", "Alt. position: off")), "alt");
     g_cur.active = 2 + overlayMode();
     g_cur.focus = focus ? focus : 1;
 }

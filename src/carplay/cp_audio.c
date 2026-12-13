@@ -34,6 +34,7 @@
 #define SOURCE_FILE "/fs/ram3/nbt-aa-source"
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
 #define PROMPT_READY "/fs/ram3/nbt-aa-prompt-ready"
+#define PROMPT_BOOST_FLAG "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.prompt-boost"
 
 int a2i_load(struct a2i* a)
 {
@@ -635,6 +636,37 @@ static int g_running, g_prompt_on;
 static volatile int g_audio_stop;
 static int g_elsewhere, g_ready;   /* prompts to the prompt output / b8 is built; under g_m */
 static double g_duck = 1.0;
+static volatile int g_prompt_boost; /* live flag carplay.prompt-boost: +2 dB on Q_PROMPT (non-call) */
+
+static void poll_prompt_boost(void)
+{
+    static long long next_check;
+    const long long now = ms_now();
+    if (now < next_check)
+        return;
+    next_check = now + 1000;
+    {
+        const int on = access(PROMPT_BOOST_FLAG, F_OK) == 0;
+        if (on != g_prompt_boost) {
+            g_prompt_boost = on;
+            say("audio: navigation prompt boost %s (+2 dB)", on ? "on" : "off");
+        }
+    }
+}
+
+/* +2.0 dB gain (10^(2/20) = 1.2589 -> 1289/1024) with C1-smooth soft limiter above 29500 to prevent harsh clipping. */
+static int boost_prompt_sample(int v)
+{
+    const int s = (int)((long long)v * 1289 / 1024);
+    const int a = s < 0 ? -s : s;
+    if (a <= 29500)
+        return s;
+    {
+        const int over = a - 29500;
+        const int lim = 29500 + (int)((long long)over * 3267 / (over + 3267));
+        return s < 0 ? -lim : lim;
+    }
+}
 
 static int out_open(struct out* o)
 {
@@ -687,11 +719,16 @@ static void clamp(int* v)
 static void mix_main(short* o, unsigned frames)
 {
     unsigned i;
+    const int boost = g_prompt_boost && !g_calls;
     pthread_mutex_lock(&g_m);
     for (i = 0; i < frames; ++i) {
         int ml = 0, mr = 0, pl = 0, pr = 0, l, r;
         const int m = q_take(&g_q[Q_MEDIA], &ml, &mr);
         const int p = !g_elsewhere && q_take(&g_q[Q_PROMPT], &pl, &pr);
+        if (p && boost) {
+            pl = boost_prompt_sample(pl);
+            pr = boost_prompt_sample(pr);
+        }
         if (p && g_duck > 0.25)
             g_duck -= 1.0 / 2400;
         else if (!p && g_duck < 1.0)
@@ -709,11 +746,14 @@ static void mix_main(short* o, unsigned frames)
 static void mix_prompt(short* o, unsigned frames)
 {
     unsigned i;
+    const int boost = g_prompt_boost && !g_calls;
     pthread_mutex_lock(&g_m);
     for (i = 0; i < frames; ++i) {
         int l = 0, r = 0;
-        if (g_elsewhere && g_ready)
-            q_take(&g_q[Q_PROMPT], &l, &r);
+        if (g_elsewhere && g_ready && q_take(&g_q[Q_PROMPT], &l, &r) && boost) {
+            l = boost_prompt_sample(l);
+            r = boost_prompt_sample(r);
+        }
         o[2 * i] = (short)l;
         o[2 * i + 1] = (short)r;
     }
@@ -769,6 +809,7 @@ static void* main_thread(void* arg)
     (void)arg;
     raise_priority();
     while (!g_audio_stop) {
+        poll_prompt_boost();
         pump(&g_main, mix_main);
         if (ms_now() >= next) {
             int i;

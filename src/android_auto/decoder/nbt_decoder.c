@@ -74,9 +74,11 @@
 #include "libavutil/pixdesc.h"
 #include "nbt_hwdec.h"
 #include "nbt_panel_font.h"
+#include "nbt_panel_font_cjk.h"
 
 #define RT_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT"
 #define HIDDEN_FILE "/fs/ram3/nbt-aa-hidden"
+#define HIDE_NOW_FILE "/fs/ram3/nbt-aa-hide-now"
 #define STATE_FILE "/fs/ram3/nbt-aa-state"
 #define LAYER_VIDEO 1052
 #define STREAM_ID (-28)   /* -> layer 1024, EARLYVIDEO */
@@ -568,16 +570,85 @@ static struct {
 #define I_COOLANT "\x0a"
 #define I_OIL "\x0b"
 #define I_BATTERY "\x0c"
+static int osd_lang_en(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char* e = getenv("NBT_OSD_LANG");
+        cached = (e && !strcmp(e, "en")) ? 1 : 0;
+    }
+    return cached;
+}
+
 static int panel_glyph(unsigned char c)
 {
     return c >= 32 && c <= 126 ? c - 32 : c == 0xb0 ? 95 : c >= 1 && c <= 12 ? 95 + c : '?' - 32;
 }
 
+/* Decode one character (ASCII, icon 1..12, Latin-1 0xb0 degree sign, or UTF-8 CJK glyph from nbt_panel_font_cjk.h).
+ * Returns 1 if a CJK glyph was matched (caller may skip double-pass faux bold on medium-weight CJK strokes). */
+static int panel_next_glyph(const char** tp, int* adv, int* left, int* width, const unsigned char** bits)
+{
+    const unsigned char* s = (const unsigned char*)*tp;
+    const unsigned char c = *s;
+    if (c < 0x80 || c == 0xb0) {
+        const int g = panel_glyph(c);
+        *tp += 1;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+    unsigned cp = '?';
+    unsigned n = 1;
+    if ((c & 0xe0) == 0xc0 && (s[1] & 0xc0) == 0x80) {
+        cp = ((unsigned)(c & 0x1f) << 6) | (s[1] & 0x3f);
+        n = 2;
+    } else if ((c & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
+        cp = ((unsigned)(c & 0x0f) << 12) | ((unsigned)(s[1] & 0x3f) << 6) | (s[2] & 0x3f);
+        n = 3;
+    } else if ((c & 0xf8) == 0xf0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
+        cp = '?';
+        n = 4;
+    }
+    *tp += n;
+    if (cp == 0xb0) {
+        const int g = 95;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+    for (int i = 0; i < PANEL_CJK_COUNT; ++i) {
+        if (panel_cjk_glyphs[i].cp == cp) {
+            *adv = panel_cjk_glyphs[i].advance;
+            *left = panel_cjk_glyphs[i].left;
+            *width = panel_cjk_glyphs[i].width;
+            *bits = panel_cjk_bits + panel_cjk_glyphs[i].offset;
+            return 1;
+        }
+    }
+    {
+        const int g = '?' - 32;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+}
+
 static int panel_width(const char* t)
 {
     int w = 0;
-    for (; *t; ++t)
-        w += panel_glyphs[panel_glyph((unsigned char)*t)].advance;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        w += adv;
+    }
     return w;
 }
 
@@ -585,10 +656,11 @@ static int panel_width(const char* t)
 static void panel_text_at(const char* t, int x, int top, int align)
 {
     x -= align == 1 ? panel_width(t) / 2 : align == 2 ? panel_width(t) : 0;
-    for (; *t; ++t) {
-        const int g = panel_glyph((unsigned char)*t);
-        const unsigned char* bits = panel_bits + panel_glyphs[g].offset;
-        const int gw = panel_glyphs[g].width, gx = x + panel_glyphs[g].left;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        const int gx = x + left;
         for (int row = 0; row < PANEL_FONT_HEIGHT; ++row) {
             const int y = top + row;
             if (y < 0 || y >= g_panel.h)
@@ -604,7 +676,7 @@ static void panel_text_at(const char* t, int x, int top, int align)
                     *d = (uint8_t)v;
             }
         }
-        x += panel_glyphs[g].advance;
+        x += adv;
     }
 }
 
@@ -748,7 +820,9 @@ static void panel_compose(void)
                 started[0] = 0;
             }
         }
-        const char* const title = !paged ? "Trip computer" : g_panel.page == 2 ? "Vehicle" : "Trip";
+        const char* const title = osd_lang_en()
+            ? (!paged ? "Trip computer" : g_panel.page == 2 ? "Vehicle" : "Trip")
+            : (!paged ? "行车电脑" : g_panel.page == 2 ? "车辆" : "行程");
         panel_text_at(title, R, PANEL_PAD_Y, 0);
         if (avg[0])
             panel_text_at(avg, L, PANEL_PAD_Y, 2);
@@ -1352,16 +1426,17 @@ static uint8_t g_vol_faded[VOL_W * VOL_H];
 static uint8_t g_vol_px[VOL_W * VOL_H];
 static uint8_t g_vol_text[VOL_W * VOL_H];   /* the name's coverage */
 
-/* the name into g_vol_text: bold = each glyph twice, the second 1 px to the right */
+/* the name into g_vol_text: bold = each Latin glyph twice (1 px apart); CJK glyphs are medium weight already */
 static void vol_text(const char* t, int x, int top)
 {
     memset(g_vol_text, 0, sizeof(g_vol_text));
-    for (; *t; ++t) {
-        const int g = panel_glyph((unsigned char)*t);
-        const unsigned char* bits = panel_bits + panel_glyphs[g].offset;
-        const int gw = panel_glyphs[g].width;
-        for (int pass = 0; pass < 2; ++pass) {
-            const int gx = x + panel_glyphs[g].left + pass;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        const int is_cjk = panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        const int passes = is_cjk ? 1 : 2;
+        for (int pass = 0; pass < passes; ++pass) {
+            const int gx = x + left + pass;
             for (int row = 0; row < PANEL_FONT_HEIGHT; ++row)
                 for (int col = 0; col < gw; ++col) {
                     const int px = gx + col, py = top + row;
@@ -1372,7 +1447,7 @@ static void vol_text(const char* t, int x, int top)
                         *d = bits[row * gw + col];
                 }
         }
-        x += panel_glyphs[g].advance;
+        x += adv;
     }
 }
 
@@ -1444,7 +1519,10 @@ static int g_vol_base_muted = -1, g_vol_base_type = -1;
 static void vol_base(int muted, int type)
 {
     const int by = VOL_BAR_Y, iy = VOL_BAR_Y + (VOL_BAR_H - VOL_ICON_H) / 2;
-    vol_text(type == 1 ? "Entertainment" : type == 2 ? "Telephone call" : "Volume", VOL_BAR_X, VOL_TEXT_TOP);
+    vol_text(osd_lang_en()
+                 ? (type == 1 ? "Entertainment" : type == 2 ? "Telephone call" : "Volume")
+                 : (type == 1 ? "娱乐" : type == 2 ? "电话" : "音量"),
+             VOL_BAR_X, VOL_TEXT_TOP);
     for (int row = 0; row < VOL_H; ++row)
         for (int col = 0; col < VOL_W; ++col) {
             const int cover = vol_cover(col, row, 0), inner = vol_cover(col, row, 1);
@@ -1844,7 +1922,7 @@ static void* display_thread(void* arg)
         }
         const int show = g_box.showing;
         pthread_mutex_unlock(&g_box.lock);
-        if (g_win.shown == 1)
+        if (g_win.shown == 1 && access(HIDE_NOW_FILE, F_OK) != 0)
             car_present(&g_box.pic[show], repeat);
     }
 }
@@ -1926,8 +2004,9 @@ static int debug_interaction(long long now)
 static void window_policy(void)
 {
     const long long now = now_ms();
+    const int hide_now = access(HIDE_NOW_FILE, F_OK) == 0;
     /* a picture of this session first: the stream still holds the previous session's last one */
-    int show = g_win.last_picture && access(HIDDEN_FILE, F_OK) != 0 && session_running(now) && !debug_interaction(now);
+    int show = g_win.last_picture && !hide_now && access(HIDDEN_FILE, F_OK) != 0 && session_running(now) && !debug_interaction(now);
     if (show && g_opt.stale_ms && now - g_win.last_picture >= g_opt.stale_ms) {
         if (!g_win.stale_said)
             say("window: no picture for %ld ms, hidden", g_opt.stale_ms);
@@ -1937,19 +2016,32 @@ static void window_policy(void)
     if (show)
         g_win.hide_from = 0;
     else {
-        if (!g_win.hide_from)
+        if (hide_now)
+            g_win.hide_from = now;
+        else if (!g_win.hide_from)
             g_win.hide_from = now + 400;
         if (g_win.shown == 1 && now < g_win.hide_from)
             show = 1;   /* not yet */
     }
-    if (!g_car.ready || (show == g_win.shown && now < g_win.refresh_at)) {
+    if (!g_car.ready || (!show && g_win.shown == 0 && hide_now) || (show == g_win.shown && now < g_win.refresh_at)) {
         panel_policy();
         return;
     }
-    if (show != g_win.shown)
+    const int was_shown = g_win.shown;
+    if (show != was_shown)
         say("window: %s", show ? "shown" : "hidden");
-    window_set(show);
-    g_win.shown = show;
+    if (!show) {
+        g_win.shown = 0;
+        window_set(0);
+    } else {
+        window_set(1);
+        g_win.shown = 1;
+        if (was_shown != 1) {
+            pthread_mutex_lock(&g_box.lock);
+            pthread_cond_signal(&g_box.posted);
+            pthread_mutex_unlock(&g_box.lock);
+        }
+    }
     g_win.refresh_at = now + 2000;
     panel_policy();
 }
@@ -2332,7 +2424,7 @@ static int read_session(int fd)
             fd_set in;
             FD_ZERO(&in);
             FD_SET(fd, &in);
-            struct timeval wait = {0, 100000};
+            struct timeval wait = {0, 20000};
             if (select(fd + 1, &in, 0, 0, &wait) <= 0)
                 continue;
         }

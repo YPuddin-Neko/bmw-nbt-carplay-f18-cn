@@ -382,6 +382,21 @@ int main(int argc, char** argv)
     g_opt.fps = 60;
     g_opt.width_mm = 243;   /* 10.25 inch, 8:3 */
     g_opt.height_mm = 91;
+    if (access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.compact", F_OK) == 0) {
+        g_opt.width_mm = 305;   /* spacious wide-view CarPlay UI scale (keeps 1280x480 1:1 pixels) */
+        g_opt.height_mm = 114;
+    }
+    {
+        FILE* fmm = fopen("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.mm", "r");
+        if (fmm) {
+            int wm = 0, hm = 0;
+            if (fscanf(fmm, "%d %d", &wm, &hm) == 2 && wm >= 100 && wm <= 600 && hm >= 40 && hm <= 300) {
+                g_opt.width_mm = wm;
+                g_opt.height_mm = hm;
+            }
+            fclose(fmm);
+        }
+    }
     g_opt.seconds = 15;
     g_opt.state_dir = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay";
     g_opt.fifo = "/fs/ram3/nbt-aa-native/annexb.fifo";

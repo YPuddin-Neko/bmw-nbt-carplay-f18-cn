@@ -51,6 +51,16 @@
       <!-- "BMW to favourite 8" (Advanced, 2026-12-03): off by default, flag bmw-to-fav8, read by nbt_knob at each press
            of the car's icon in CarPlay / Android Auto (favourite button 8 instead of MENU) -->
       <raAction id="741"/>
+      <!-- "Use car wheel speed": off by default, flag carplay.spd ($PASCD), read live by nbt_carplay -->
+      <raAction id="920"/>
+      <!-- "Use car GPS": off by default, flag carplay.gps ($GPGGA/$GPRMC), read live by nbt_carplay -->
+      <raAction id="930"/>
+      <!-- "Boost navigation prompts": off by default, flag carplay.prompt-boost (+2 dB live on Q_PROMPT) -->
+      <raAction id="934"/>
+      <!-- "CarPlay wide-view scaling": off by default, flag carplay.compact, read by nbt_carplay at each connection -->
+      <raAction id="923"/>
+      <!-- "Cluster navigation": on by default, unticked creates cluster.off (read live by nbt_cluster) -->
+      <raAction id="926"/>
       <!-- the TerminalUI hold state's action (controller events it takes) -->
       <raAction id="726"/>
       <!-- start at boot (2026-11-28): opens the main page 13 (page 10 until 2026-12-04) as if the driver had chosen the
@@ -98,6 +108,34 @@
       <textIdModel id="82" textId="56" preinst="false"/>
       <textIdModel id="83" textId="22" preinst="false"/>
       <textIdModel id="85" textId="24" preinst="false"/>
+      <!-- localized checkbox labels (textIds 100..116 in NbtAndroidAuto_ALL_Texts.zip) -->
+      <textIdModel id="900" textId="100" preinst="false"/>
+      <textIdModel id="901" textId="101" preinst="false"/>
+      <textIdModel id="902" textId="102" preinst="false"/>
+      <textIdModel id="903" textId="103" preinst="false"/>
+      <textIdModel id="904" textId="104" preinst="false"/>
+      <textIdModel id="905" textId="105" preinst="false"/>
+      <textIdModel id="906" textId="106" preinst="false"/>
+      <textIdModel id="907" textId="107" preinst="false"/>
+      <textIdModel id="908" textId="108" preinst="false"/>
+      <textIdModel id="909" textId="109" preinst="false"/>
+      <textIdModel id="910" textId="110" preinst="false"/>
+      <textIdModel id="911" textId="111" preinst="false"/>
+      <textIdModel id="912" textId="112" preinst="false"/>
+      <textIdModel id="913" textId="113" preinst="false"/>
+      <textIdModel id="914" textId="114" preinst="false"/>
+      <textIdModel id="915" textId="115" preinst="false"/>
+      <textIdModel id="916" textId="116" preinst="false"/>
+      <textIdModel id="917" textId="117" preinst="false"/>
+      <raBoolModel id="921"/>
+      <textIdModel id="929" textId="120" preinst="false"/>
+      <raBoolModel id="931"/>
+      <textIdModel id="933" textId="121" preinst="false"/>
+      <raBoolModel id="935"/>
+      <textIdModel id="918" textId="118" preinst="false"/>
+      <raBoolModel id="924"/>
+      <textIdModel id="919" textId="119" preinst="false"/>
+      <raBoolModel id="927"/>
       <raBoolModel id="789"/>
       <raBoolModel id="786"/>
       <raBoolModel id="787"/>
@@ -635,77 +673,87 @@
       <!-- textModel 759: the title of iDrive's option panel (CarPlay / Android Auto; without it the panel said "CD/DVD") -->
       <terminalUI action="726" id="13" textModel="759">
         <components>
-          <label id="41" model="761" text="                              Connect phone via USB"/>
-          <label id="848" model="762" text="                              Press OPTION for"/>
-          <label id="849" model="763" text="                              CarPlay / Android Auto Settings."/>
+          <label id="41" model="761" text="                              请通过 USB 连接手机"/>
+          <label id="848" model="762" text="                              按 OPTION 键进入"/>
+          <label id="849" model="763" text="                              CarPlay / AA 设置"/>
         </components>
         <!-- OPTION in Android Auto / CarPlay (user 2026-11-28): iDrive's option panel of this state (as hmiStates'
              optionComponents in BMW's RHMI layouts), only Settings: page 40, BACK there goes back to this page -->
         <optionComponents>
-          <button id="829" action="704" model="758" text="Settings"/>
+          <button id="829" action="704" model="758" text="设置"/>
         </optionComponents>
       </terminalUI>
       <!-- * = applies after a reboot -->
-      <hmiState id="40" parentId="13" textModel="751" text="Settings">
+      <hmiState id="40" parentId="13" textModel="751" text="设置">
         <components>
           <!-- Connect automatically and Listen to ... (on the menu page 10 until 2026-12-04) -->
-          <checkbox id="827" action="702" model="790" text="Connect automatically"/>
-          <checkbox id="828" action="703" model="791" textModel="757" text="Listen to audio"/>
-          <checkbox id="822" action="712" model="793" text="Hold BACK to show"/>
-          <checkbox id="823" action="713" model="794" text="Show info overlay"/>
-          <button id="826" action="716" model="753" text="Reset"/>
-          <button id="825" action="715" model="752" text="Advanced"/>
+          <checkbox id="827" action="702" model="790" textModel="900" text="自动连接"/>
+          <checkbox id="828" action="703" model="791" textModel="757" text="切换手机音频"/>
+          <checkbox id="822" action="712" model="793" textModel="901" text="长按 BACK 切回画面"/>
+          <checkbox id="823" action="713" model="794" textModel="902" text="显示行车信息"/>
+          <button id="826" action="716" model="753" text="恢复默认"/>
+          <button id="825" action="715" model="752" text="高级设置"/>
         </components>
       </hmiState>
-      <hmiState id="42" parentId="40" textModel="752" text="Advanced">
+      <hmiState id="42" parentId="40" textModel="752" text="高级设置">
         <components>
-          <checkbox id="821" action="711" model="792" text="Full screen display *"/>
-          <checkbox id="831" action="721" model="796" text="Use software decoder *"/>
-          <checkbox id="832" action="722" model="797" text="Limit frame rate *"/>
-          <checkbox id="833" action="723" model="798" text="Show frame rate"/>
-          <checkbox id="834" action="724" model="799" text="Display volume changes"/>
-          <checkbox id="824" action="714" model="795" text="Use large info overlay"/>
+          <checkbox id="821" action="711" model="792" textModel="903" text="全屏显示 *"/>
+          <checkbox id="831" action="721" model="796" textModel="904" text="软件视频解码 *"/>
+          <checkbox id="832" action="722" model="797" textModel="905" text="限制 30 帧 *"/>
+          <checkbox id="833" action="723" model="798" textModel="906" text="显示帧率"/>
+          <checkbox id="834" action="724" model="799" textModel="907" text="显示音量提示"/>
+          <checkbox id="824" action="714" model="795" textModel="908" text="大号行车信息"/>
           <!-- nbt_decoder's trip box next to the phone's navigation bar, lower (the other overlays stay) -->
-          <checkbox id="837" action="735" model="787" text="Alternative overlay position"/>
+          <checkbox id="837" action="735" model="787" textModel="909" text="行车信息侧边显示"/>
           <!-- CarPlay's rounded corners; unticked square ones, from the next connection on -->
-          <checkbox id="838" action="736" model="788" text="Prefer rounded corners"/>
+          <checkbox id="838" action="736" model="788" textModel="910" text="圆角画面"/>
           <!-- unticked (the default): CarPlay calls through the car's own ring / call connections without Bluetooth (after a reboot) -->
-          <checkbox id="839" action="737" model="780" text="Maintain Bluetooth *"/>
+          <checkbox id="839" action="737" model="780" textModel="911" text="保留原车蓝牙通话 *"/>
           <!-- Maintain Bluetooth unticked: the controller's TEL key opens CarPlay's Phone app instead of iDrive's Telephone menu -->
-          <checkbox id="840" action="738" model="781" text="TEL to CarPlay when BT off"/>
+          <checkbox id="840" action="738" model="781" textModel="912" text="TEL 键打开手机电话"/>
           <!-- Maintain Bluetooth unticked: the steering wheel's PHONE key shows the iPhone's favourites first in the cluster -->
-          <checkbox id="845" action="739" model="782" text="Favourites before Recent calls"/>
+          <checkbox id="845" action="739" model="782" textModel="913" text="仪表优先收藏联系人"/>
           <!-- the controller's NAV: the picture to the front, the phone's navigation app opened -->
-          <checkbox id="846" action="740" model="783" textModel="760" text="NAV to CarPlay / Android Auto"/>
+          <checkbox id="846" action="740" model="783" textModel="760" text="NAV 键打开手机导航"/>
           <!-- the car's icon in CarPlay / Android Auto: favourite button 8 instead of MENU -->
-          <checkbox id="847" action="741" model="784" text="BMW to favourite 8"/>
+          <checkbox id="847" action="741" model="784" textModel="914" text="车标映射到快捷键 8"/>
           <!-- when a session ends, the audio source it started on comes back (nbt_knob) -->
-          <checkbox id="836" action="733" model="786" text="Restore audio source"/>
+          <checkbox id="836" action="733" model="786" textModel="915" text="断开后恢复原音源"/>
+          <!-- CarPlay LocationInformation: vehicle wheel speed + gear ($PASCD, carplay.spd) -->
+          <checkbox id="922" action="920" model="921" textModel="917" text="使用原车轮速"/>
+          <!-- CarPlay LocationInformation: BMW fused car GPS ($GPGGA/$GPRMC, carplay.gps) -->
+          <checkbox id="932" action="930" model="931" textModel="929" text="使用原车 GPS"/>
+          <!-- Navigation prompt volume boost (+2 dB, live flag carplay.prompt-boost) -->
+          <checkbox id="936" action="934" model="935" textModel="933" text="导航播报音量增强"/>
+          <!-- CarPlay spacious wide-view scaling (widthPhysical 305x114 mm, keeps 1280x480 1:1 pixels) -->
+          <checkbox id="925" action="923" model="924" textModel="918" text="高精宽屏缩放"/>
+          <!-- Cluster turn-by-turn navigation display (unticked creates cluster.off, takes effect immediately) -->
+          <checkbox id="928" action="926" model="927" textModel="919" text="仪表盘导航显示"/>
           <!-- the picture stays hidden (nbt_decoder), to watch what iDrive does on our pages -->
-          <checkbox id="835" action="725" model="789" text="Debug interaction"/>
-          <button id="86" action="80" model="82" text="Reboot"/>
+          <checkbox id="835" action="725" model="789" textModel="916" text="隐藏画面调试"/>
+          <button id="86" action="80" model="82" text="重启主机"/>
         </components>
       </hmiState>
-      <hmiState id="44" parentId="40" textModel="753" text="Reset">
+      <hmiState id="44" parentId="40" textModel="753" text="恢复默认">
         <components>
           <!-- grey, as iDrive's own question texts: the label disabled (RHMI property 1 = enabled) and not selectable (2) -->
-          <label id="841" model="754" text="Reset all values?"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <button id="842" action="731" model="755" text="Yes"/>
-          <button id="843" action="732" model="756" text="No"/>
+          <label id="841" model="754" text="确定恢复所有默认设置？"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="842" action="731" model="755" text="是"/>
+          <button id="843" action="732" model="756" text="否"/>
         </components>
       </hmiState>
-      <hmiState id="33" parentId="42" textModel="82" text="Reboot">
+      <hmiState id="33" parentId="42" textModel="82" text="重启主机">
         <components>
           <!-- grey, as page 44's question -->
-          <label id="87" model="83" text="Reboot head unit now?"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
-          <button id="88" action="81" model="755" text="Yes"/>
-          <button id="844" action="734" model="756" text="No"/>
+          <label id="87" model="83" text="确定立即重启主机？"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <button id="88" action="81" model="755" text="是"/>
+          <button id="844" action="734" model="756" text="否"/>
         </components>
       </hmiState>
       <!-- nothing selectable: reaching it starts the restart; model 85 shows the result -->
-      <hmiState id="34" parentId="33" textModel="82" text="Reboot">
+      <hmiState id="34" parentId="33" textModel="82" text="重启主机">
         <components>
-          <label id="89" model="85" text="Rebooting ..."/>
+          <label id="89" model="85" text="正在重启主机..."/>
         </components>
       </hmiState>
     </hmiStates>

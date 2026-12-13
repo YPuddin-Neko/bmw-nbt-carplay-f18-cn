@@ -91,6 +91,13 @@ int main() {
     r.push_back(textRow("a\xff" "b\xf0\x9f\x98\x80" "c", true));
     s = content(0x01, r);
     check("broken text", std::vector<uint8_t>(s.begin() + 10, s.begin() + 20), "0061003f0062003f0063");
+    // Chinese UTF-8 -> UTF-16BE: "接听" = U+63A5 U+542C, "挂断" = U+6302 U+65AD
+    r.clear();
+    r.push_back(textRow("\xe6\x8e\xa5\xe5\x90\xac", true));
+    r.push_back(textRow("\xe6\x8c\x82\xe6\x96\xad", true));
+    s = content(0x82, r);
+    check("chinese incoming", s,
+          "0000000001820200010063a5542c00000000028202000100630265ad000000ffff82ffffff000000ff");
     printf("%d of %d checks passed\n", g_n - g_fail, g_n);
     return g_fail ? 1 : 0;
 }

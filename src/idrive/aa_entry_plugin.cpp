@@ -79,6 +79,7 @@ private:
 namespace {
 const char* const kRequest="/fs/ram3/nbt-aa-request";
 const char* const kHidden="/fs/ram3/nbt-aa-hidden";
+const char* const kHideNow="/fs/ram3/nbt-aa-hide-now";
 const char* const kState="/fs/ram3/nbt-aa-state";
 const char* const kLeave="/fs/ram3/nbt-aa-leave";
 // BACK (car 2026-11-17): iDrive's BACK goes back in iDrive's history, also from the deepest hold level (log: "hold focus
@@ -152,18 +153,31 @@ const unsigned kListenButton=828, kPropEnabled=1;
 // was ignored, iDrive's OPTION took the focus.
 enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps, kFlagNoVolume,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
-            kFlagNavPhone, kFlagBmwFav8, kFlags };
+            kFlagNavPhone, kFlagBmwFav8, kFlagCarSpd, kFlagCarGps, kFlagPromptBoost, kFlagCompact, kFlagClusterOff, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
-                                     "tel-to-carplay","favourites-first","nav-to-phone","bmw-to-fav8"};
+                                     "tel-to-carplay","favourites-first","nav-to-phone","bmw-to-fav8","carplay.spd",
+                                     "carplay.gps","carplay.prompt-boost","carplay.compact","cluster.off"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
-// decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob)
+// decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
+// carplay.loc: combined CarPlay GPS+speed flag replaced by carplay.spd + carplay.gps)
 const char* const kOldFlags[]={"anamorph","center800","classic","decoder.hw","start-at-boot.off","nav-off","maintain-bt-off",
-                               "call-to-carplay","decoder.panelpage2"};
+                               "call-to-carplay","decoder.panelpage2","carplay.loc"};
 void pkgPath(const char* name,char* out,size_t size) { snprintf(out,size,"%s%s",kPkgDir,name); }
+void migrateLegacyLocFlag() {
+    char oldPath[128], spdPath[128], gpsPath[128];
+    pkgPath("carplay.loc",oldPath,sizeof(oldPath));
+    if(access(oldPath,F_OK)!=0)return;
+    pkgPath("carplay.spd",spdPath,sizeof(spdPath));
+    pkgPath("carplay.gps",gpsPath,sizeof(gpsPath));
+    if(access(spdPath,F_OK)!=0){int fd=open(spdPath,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd>=0)close(fd);}
+    if(access(gpsPath,F_OK)!=0){int fd=open(gpsPath,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd>=0)close(fd);}
+    unlink(oldPath);
+}
 bool flagSet(Flag f) {
+    if(f==kFlagCarSpd||f==kFlagCarGps)migrateLegacyLocFlag();
     char path[128];pkgPath(kFlagFile[f],path,sizeof(path));
     if(f!=kFlagLarge)return access(path,F_OK)==0;
     char b[16]={0};const int fd=open(path,O_RDONLY);   // decoder.panelsize: "full" = large
@@ -172,6 +186,7 @@ bool flagSet(Flag f) {
     return n>=4&&!strncmp(b,"full",4);
 }
 void flagWrite(Flag f,bool on) {
+    if(f==kFlagCarSpd||f==kFlagCarGps)migrateLegacyLocFlag();
     char path[128];pkgPath(kFlagFile[f],path,sizeof(path));
     if(!on){unlink(path);return;}
     const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
@@ -187,7 +202,9 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {722,797,kFlag30,true},{723,798,kFlagFps,true},{724,799,kFlagNoVolume,false},
                     {725,789,kFlagDebug,true},{733,786,kFlagRestoreSource,false},{735,787,kFlagAltOverlay,true},
                     {736,788,kFlagRounded,true},{737,780,kFlagBtOn,true},{738,781,kFlagTelCp,true},
-                    {739,782,kFlagFavFirst,true},{740,783,kFlagNavPhone,true},{741,784,kFlagBmwFav8,true}};
+                    {739,782,kFlagFavFirst,true},{740,783,kFlagNavPhone,true},{741,784,kFlagBmwFav8,true},
+                    {920,921,kFlagCarSpd,true},{930,931,kFlagCarGps,true},{934,935,kFlagPromptBoost,true},
+                    {923,924,kFlagCompact,true},{926,927,kFlagClusterOff,false}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 const unsigned kListenAction=703, kListenModel=791, kResetYes=731, kResetNo=732, kRebootNo=734;
 const unsigned kEvHoldAlt=54;                        // focus event to hold state 13 (fallback when 52 is ignored)
@@ -251,7 +268,8 @@ void plog(const char* what,int a=0) {
     int fd=open(path,flags,0644);
     if(fd<0)return;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
-    char line[96]; int n=snprintf(line,sizeof(line),"%ld.%03ld %s %d\n",(long)t.tv_sec,t.tv_nsec/1000000,what,a);
+    char line[256]; int n=snprintf(line,sizeof(line),"%ld.%03ld %s %d\n",(long)t.tv_sec,t.tv_nsec/1000000,what,a);
+    if(n>=(int)sizeof(line)){n=(int)sizeof(line)-1;line[n-1]='\n';}
     if(n>0)write(fd,line,(size_t)n);
     close(fd);
 }
@@ -350,36 +368,51 @@ void cdsText(const bmw::BasicString<unsigned short>& v,char* out,size_t size) {
     out[n]=0;
 }
 void cdsLog(const char* name,const char* file,const bmw::BasicString<unsigned short>& v) {
-    char text[160];cdsText(v,text,sizeof(text));
+    char text[160];cdsText(v,text,sizeof(text)-1);
     char line[200];snprintf(line,sizeof(line),"CDS %s = '%s'",name,text);
     plog(line,0);
-    int fd=open(file,O_WRONLY|O_CREAT|O_TRUNC,0644);
-    if(fd>=0){size_t l=strlen(text);text[l]='\n';write(fd,text,l+1);close(fd);}
+    char tmp[128];snprintf(tmp,sizeof(tmp),"%s.new",file);
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd>=0){size_t l=strlen(text);text[l]='\n';write(fd,text,l+1);close(fd);rename(tmp,file);}
 }
-bool onGear(void*,const bmw::BasicString<unsigned short>& v){cdsLog("driving.gear","/fs/ram3/nbt-aa-gear",v);return true;}
-// Night mode (user 2026-11-17: Waze stayed white at night): the core advertises the NIGHT_MODE sensor but nothing fed it,
-// so the phone always got day. NBT-AAD's vehicle.dayNightChangeOver answers '{"error":400}' on this NBT: HmiMain3D's CDS
-// table has no day/night property (car 2026-11-17). controls.headlights ('{"headlights":%d}') is used instead and goes
-// to /fs/ram3/nbt-aa-headlights, read by the session: headlights on = night.
-bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);return true;}
-// Parking assistant over Android Auto (car 2026-11-19, decoder mode):
-// - on: the Checker sometimes saw the hold page still visible under it and took the focus back, so the picture covered
-//   the parking assistant. Now the picture is hidden at once and nothing is held while it is on.
-// - "was Android Auto on screen": iDrive took the focus from our page ~0.9 s BEFORE PDCStatus became 1, so the hidden flag
-//   alone said no. Our page losing the focus with the picture shown less than 3 s before counts too.
-// - off with its button: iDrive returns to the application it saved when the parking screen opened (HmiMain3D,
-//   docs/PARKING-RETURN.md). As applicationType "Multimedia" that was application 1, whose return is the screen of the
-//   current audio source; ours (f6) has none, so iDrive stayed on its inactive parking screen, took no focus event of
-//   ours, and only a controller key got it off (until 2026-12-04: MENU from nbt_knob, then the hold; until 2026-11-28
-//   NAV). Since 2026-12-04 the plugin is applicationType "OnlineServices" (application 7, the ConnectedDrive menu, car
-//   2026-12-04: the parking screen saves 7 and iDrive comes back into our app by itself). It opened our page 10 then
-//   (the entry's page) and the plugin held from there; since 2026-12-04 (later) the entry's page is the hold state 13
-//   itself, so iDrive's return is the picture (holdFocus). Already back on the hold page (its focus before the parking
-//   assistant's off): the picture again.
-bool g_pdcFromAa=false;       // the parking assistant came up over the Android Auto picture
-volatile bool g_pdcBack=false; // the parking assistant went off over Android Auto (TargetPoll: see above)
+bool g_pdcFromAa=false;       // the parking assistant / reverse came up over the Android Auto picture
+volatile bool g_pdcBack=false; // the parking assistant / reverse went off over Android Auto (TargetPoll: see above)
 long long g_pdcReturnUntil=0;  // after the parking assistant's off: iDrive's return expected until then (logged)
-bool g_pdcActive=false;       // parking assistant on: never hold, picture hidden
+bool g_pdcActive=false;       // parking assistant or reverse gear active: never hold, picture hidden
+bool g_pdcBit=false, g_revBit=false;
+long long g_pdcOffMs=-100000; // when it last went off over Android Auto
+long long g_aaLeftMs=-100000; // our page last lost the focus with the picture shown
+void updateParking(const char* why) {
+    const bool nowOn=g_pdcBit||g_revBit;
+    if(nowOn){
+        if(!g_pdcActive){
+            g_pdcFromAa=access(kHidden,F_OK)!=0||now_ms()-g_aaLeftMs<3000||now_ms()-g_pdcOffMs<3000;
+            g_pdcActive=true;
+            touch(kHideNow);
+            touch(kHidden);
+            plog(why,g_pdcFromAa?1:0);
+        }
+    } else if(g_pdcActive){
+        g_pdcActive=false;
+        unlink(kHideNow);
+        if(g_pdcFromAa){
+            g_pdcFromAa=false;
+            g_pdcOffMs=now_ms();
+            unlink(kLeave);
+            g_pdcBack=true;                                   // TargetPoll: iDrive's own return, then CarPlay
+            plog("parking/reverse off: back to CarPlay/AA",0);
+        }
+    }
+}
+bool onGear(void*,const bmw::BasicString<unsigned short>& v){
+    cdsLog("driving.gear","/fs/ram3/nbt-aa-gear",v);
+    char text[160];cdsText(v,text,sizeof(text));
+    const char* d=text;while(*d&&(*d<'0'||*d>'9'))++d;
+    const int g=*d?atoi(d):-1;
+    if(g==2){g_revBit=true;updateParking("reverse gear on, CarPlay/AA was on screen");}
+    else if(g>=0){g_revBit=false;updateParking("reverse gear off");}
+    return true;
+}
 // The display coming on (user 2026-12-03): with the car unlocked, the NBT starts with its display off; CarPlay /
 // Android Auto connects and is shown, and when the driver presses START, the display comes on, the picture shows for a
 // second, then iDrive puts its own pages in front. CDS driving.keyPosition (the key / terminal state) and hmi.display
@@ -401,31 +434,14 @@ bool onKeyPosition(void*,const bmw::BasicString<unsigned short>& v){
     static char last[160]="";powerValue("driving.keyPosition","/fs/ram3/nbt-aa-keyposition",v,last,sizeof(last));return true;}
 bool onHmiDisplay(void*,const bmw::BasicString<unsigned short>& v){
     static char last[160]="";powerValue("hmi.display","/fs/ram3/nbt-aa-hmidisplay",v,last,sizeof(last));return true;}
-long long g_pdcOffMs=-100000; // when it last went off over Android Auto
-long long g_aaLeftMs=-100000; // our page last lost the focus with the picture shown
+bool onHeadlights(void*,const bmw::BasicString<unsigned short>& v){cdsLog("controls.headlights","/fs/ram3/nbt-aa-headlights",v);return true;}
 bool onPdc(void*,const bmw::BasicString<unsigned short>& v){
     cdsLog("sensors.PDCStatus","/fs/ram3/nbt-aa-pdc",v);
     char text[160];cdsText(v,text,sizeof(text));
     const char* d=text;while(*d&&(*d<'0'||*d>'9'))++d;
     const int st=*d?atoi(d):-1;
-    if(st==1){
-        if(!g_pdcActive){
-            g_pdcFromAa=access(kHidden,F_OK)!=0||now_ms()-g_aaLeftMs<3000||now_ms()-g_pdcOffMs<3000;
-            plog("parking assistant on, Android Auto was on screen",g_pdcFromAa?1:0);
-        }
-        g_pdcActive=true;
-        touch(kHidden);
-    }
-    else if(st==2){
-        g_pdcActive=false;
-        if(g_pdcFromAa){
-            g_pdcFromAa=false;
-            g_pdcOffMs=now_ms();
-            unlink(kLeave);
-            g_pdcBack=true;                                   // TargetPoll: iDrive's own return, then CarPlay
-            plog("parking assistant off: back to Android Auto",0);
-        }
-    }
+    if(st==1){g_pdcBit=true;updateParking("parking assistant on, CarPlay/AA was on screen");}
+    else if(st==0||st==2||st==3){g_pdcBit=false;updateParking("parking assistant off");}
     return true;
 }
 // iDrive's call screens (user 2026-11-20: during calls iDrive takes the screen from Android Auto; NAV brought it back).
@@ -531,6 +547,27 @@ template<int I> bool onTrip(void*,const bmw::BasicString<unsigned short>& v){
 }
 bool (*const kTripFns[kTrips])(void*,const bmw::BasicString<unsigned short>&)={&onTrip<0>,&onTrip<1>,&onTrip<2>,
     &onTrip<3>,&onTrip<4>,&onTrip<5>,&onTrip<6>,&onTrip<7>};
+// Opt-in CDS GPS capture for CarPlay LocationInformation (Route A): active only when NbtAndroidAutoRT/carplay.loc
+// exists. Logs first raw JSON payloads to nbt-aa-plugin.log and writes latest values to /fs/ram3/nbt-car-gps.
+const char* const kGpsNames[]={"navigation.GPSPosition","navigation.GPSExtendedInfo"};
+const int kGpsCount=sizeof(kGpsNames)/sizeof(kGpsNames[0]);
+char g_gps[kGpsCount][220];
+bool g_gpsLogged[kGpsCount];
+template<int I> bool onGps(void*,const bmw::BasicString<unsigned short>& v){
+    cdsText(v,g_gps[I],sizeof(g_gps[I]));
+    if(!g_gpsLogged[I]){
+        g_gpsLogged[I]=true;
+        char line[280];snprintf(line,sizeof(line),"CDS %s = '%s' (first value)",kGpsNames[I],g_gps[I]);
+        plog(line,0);
+    }
+    char buf[kGpsCount*260];size_t n=0;
+    for(int i=0;i<kGpsCount;++i)
+        if(g_gps[i][0])n+=snprintf(buf+n,sizeof(buf)-n,"%s %s\n",kGpsNames[i],g_gps[i]);
+    int fd=open("/fs/ram3/nbt-car-gps.new",O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd>=0){write(fd,buf,n);close(fd);rename("/fs/ram3/nbt-car-gps.new","/fs/ram3/nbt-car-gps");}
+    return true;
+}
+bool (*const kGpsFns[kGpsCount])(void*,const bmw::BasicString<unsigned short>&)={&onGps<0>,&onGps<1>};
 class CdsSubscribe : public bmw::Runnable {
 public:
     bmw::PluginApp* app;
@@ -552,7 +589,13 @@ public:
             bmw::CdsDelegate dt={app,kTripFns[i]};
             app->cdsAddPropertyChangedEventHandler(t,0,dt);
         }
-        plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display and the trip computer registered",0);
+        migrateLegacyLocFlag();
+        for(int i=0;i<kGpsCount;++i){
+            bmw::BasicString<char> gp(kGpsNames[i]);
+            bmw::CdsDelegate dgp={app,kGpsFns[i]};
+            app->cdsAddPropertyChangedEventHandler(gp,0,dgp);
+        }
+        plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display, GPS and the trip computer registered",0);
     }
 };
 CdsSubscribe g_cds;

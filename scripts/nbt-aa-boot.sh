@@ -170,6 +170,8 @@ fi
         f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
         if test -n "$f"; then cp $f $L/$k-last.log; fi
       done
+      f=`ls -t $R/carplay-*.log 2>/dev/null | sed 1q`
+      if test -n "$f"; then tail -200 $f > $L/carplay-tail.log 2>/dev/null; fi
       tail -200 $R/knob.log > $L/knob-tail.log 2>/dev/null
       tail -100 /fs/ram3/nbt-cluster.log > $L/cluster-tail.log 2>/dev/null
       sloginfo 2>/dev/null | grep -e DisplayManagerScreen -e nvideocapture -e 'WindowVisible' -e 'zorder' -e 'NVRM' -e watchdog -e nme -e Nme -e NME -e udio | tail -60 > $L/slog-tail.txt

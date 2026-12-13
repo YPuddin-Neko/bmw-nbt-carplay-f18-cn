@@ -183,6 +183,7 @@ def main():
     parser.add_argument("--install", action="store_true",
                         help="then install the payload on the car and reboot the head unit")
     parser.add_argument("--car", default="169.254.199.99", help="--install: the head unit's IP address")
+    parser.add_argument("--port", type=int, default=22, help="--install: the head unit's SSH port (default: 22, USB unlock: 31)")
     parser.add_argument("--force", action="store_true", help="--install: write every file, also the unchanged ones")
     parser.add_argument("--emulator", type=Path, nargs="?", const=os.environ.get("NBT_EMULATOR"),
                         help="then start the BMW NBT Emulator in this folder (default: NBT_EMULATOR) with the plugin, "
@@ -198,7 +199,7 @@ def main():
         raise SystemExit("--emulator: give the emulator's folder, or set NBT_EMULATOR to it")
     if args.emulator:
         emulator.check(args.emulator.resolve())
-    car = car_login(args.car) if args.install else None
+    car = car_login(args.car, args.port) if args.install else None
     local_setup.use_mingit()
     fetch_nbt_aad(NBT_AAD)
     out = build(args.compare, args.jobs)
@@ -219,7 +220,7 @@ def installer():
     return nbt_aa_installer
 
 
-def car_login(host):
+def car_login(host, port=22):
     """The head unit's root password from local/password.txt (first line), checked by logging in once before the
     build, so the build runs unattended."""
     tool = installer()
@@ -228,17 +229,17 @@ def car_login(host):
     lines = local_setup.PASSWORD.read_text(encoding="utf-8-sig").splitlines()
     password = lines[0] if lines else ""
     try:
-        tool.Nbt(host, 22, "root", password=password).close()
+        tool.Nbt(host, port, "root", password=password).close()
     except tool.InstallError as error:
         raise SystemExit("head unit: %s" % error)
-    return host, password
+    return host, port, password
 
 
-def install_on_car(host, password, force=False):
+def install_on_car(host, port, password, force=False):
     """The fresh installer/payload onto the car (as installer --cli install), then the reboot."""
     tool = installer()
     try:
-        nbt = tool.Nbt(host, 22, "root", password=password)
+        nbt = tool.Nbt(host, port, "root", password=password)
         try:
             tool.install(nbt, print, force=force)
             tool.reboot(nbt, print)

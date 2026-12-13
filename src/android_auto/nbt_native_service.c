@@ -1014,6 +1014,7 @@ int main(int argc, char** argv)
             end(&carplay);
             unlink("/fs/ram3/nbt-aa-bt-off");   /* nbt_knob: the NBT's Bluetooth audio for this iPhone back on */
             unlink("/fs/ram3/nbt-aa-phonecall");
+            unlink("/fs/ram3/nbt-aa-native/nav.state");
             if (type == PHONE_BRIDGE) {
                 if (!stopping)
                     sleep(2);

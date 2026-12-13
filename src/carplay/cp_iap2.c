@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cp.h"
+#include "cp_loc.h"
 #include "cp_tel.h"
 
 enum { CONTROL = 10, QUEUE = 64 };
@@ -40,6 +41,7 @@ enum { CONTROL = 10, QUEUE = 64 };
 /* the route guidance display's component identifier: 1 as car-tested wired (F07, iOS 27.0.1); wireless 2, as 1 is the
  * wireless CarPlay transport there */
 #define ROUTE_GUIDANCE_ID(cp) ((cp)->wireless ? 2u : 1u)
+#define LOCATION_COMP_ID 3u
 
 struct link {
     const struct iap2_io* io;
@@ -58,8 +60,12 @@ struct link {
     unsigned queue_n[QUEUE], queued;
     int identified, authenticated, failed, started, carplay_sent, wifi_sent, wifi_after;
     int basic;   /* the identification without the cluster's messages (PHONE_MSGS), after the iPhone rejected them */
+    int loc_try; /* LocationInformationComponent (group 22) negotiation step: 0..3 variants, 4 = disabled */
     long long lists_at;   /* StartListUpdates once more then (0: done) */
     int lists_seen;       /* a ListUpdate came */
+    unsigned loc_mask;    /* CP_LOC_REQ_* requested by iPhone via 0xFFFA (0 = stopped) */
+    long long loc_gps_at, loc_spd_at, loc_log_at, loc_cfg_at;
+    int loc_last_fix, loc_gps_on, loc_spd_on;
 };
 
 /* The cluster's messages (2026-12-03): StartListUpdates / ListUpdate (the iPhone's recent calls and favourites),
@@ -69,8 +75,13 @@ struct link {
  * as before. */
 static const unsigned short PHONE_SENT[] = {0x4170, 0x4172, 0x415a, 0x415c};
 #define PHONE_TAKEN 0x4171
+#define LANES_TAKEN 0x5204   /* RouteGuidanceLaneGuidanceInformation (iOS 27 car-tested upstream) */
+#define LOC_SENT    0xfffb   /* LocationInformation (opt-in via carplay.loc / NBT_CP_LOC=1) */
+#define LOC_START   0xfffa   /* StartLocationInformation */
+#define LOC_STOP    0xfffc   /* StopLocationInformation */
 
 static pthread_mutex_t g_chip = PTHREAD_MUTEX_INITIALIZER;   /* one chip, several links */
+static pthread_mutex_t g_rg_mx = PTHREAD_MUTEX_INITIALIZER;  /* route guidance state across links */
 
 static unsigned char csum(const unsigned char* b, unsigned n)
 {
@@ -152,7 +163,8 @@ static int csm_send(struct link* l, unsigned id, const unsigned char* params, un
     put16(m + 2, n + 6);
     put16(m + 4, id);
     memcpy(m + 6, params, n);
-    say("%s: -> %04x (%u bytes)", l->name, id, n + 6);
+    if (id != LOC_SENT)
+        say("%s: -> %04x (%u bytes)", l->name, id, n + 6);
     while (off < n + 6) {
         const unsigned k = n + 6 - off < chunk ? n + 6 - off : chunk;
         l->sent_seq = (l->sent_seq + 1) & 0xff;
@@ -260,6 +272,12 @@ static int send_identification(struct link* l)
             for (i = 0; i < sizeof(PHONE_SENT) / sizeof(PHONE_SENT[0]); ++i)
                 s[sn++] = PHONE_SENT[i];
             t[tn++] = PHONE_TAKEN;
+            t[tn++] = LANES_TAKEN;
+            if (loc_enabled() && l->loc_try == 0) {
+                s[sn++] = LOC_SENT;
+                t[tn++] = LOC_START;
+                t[tn++] = LOC_STOP;
+            }
         }
         at = prm_u16s(b, at, 6, s, sn);
         at = prm_u16s(b, at, 7, t, tn);
@@ -270,8 +288,20 @@ static int send_identification(struct link* l)
     gn = prm_str(g, gn, 1, "com.nbtaa.carplay");
     gn = prm_u8(g, gn, 2, 0);
     at = prm(b, at, 10, g, gn);
-    at = prm_str(b, at, 12, "en");
-    at = prm_str(b, at, 13, "en");
+    {
+        const char* lang = getenv("NBT_CP_LANG");
+        if (!lang || !lang[0])
+            lang = "zh";
+        if (l->basic) {
+            at = prm_str(b, at, 12, "en");
+            at = prm_str(b, at, 13, "en");
+        } else {
+            at = prm_str(b, at, 12, lang);
+            at = prm_str(b, at, 13, lang);
+            if (strcmp(lang, "en") != 0)
+                at = prm_str(b, at, 13, "en");
+        }
+    }
     if (!wl) {
         gn = prm_u16(g, 0, 0, 0);
         gn = prm_str(g, gn, 1, "USBHostTransport");
@@ -292,17 +322,11 @@ static int send_identification(struct link* l)
     gn = prm_str(g, gn, 1, "Media Playback Remote");
     gn = prm_u8(g, gn, 2, 1);
     at = prm(b, at, 18, g, gn);
-    /* A route guidance display (iOS 27.0.1, F07, 2026-11-24): without one in the identification the iPhone accepts
-     * 5200 but never sends 5201 / 5202. Group 30: 0 identifier, 1 name, 2..5 the longest road / destination /
-     * road-after / description text, 6 how many manoeuvres it keeps. */
-    gn = prm_u16(g, 0, 0, ROUTE_GUIDANCE_ID(cp));
-    gn = prm_str(g, gn, 1, "Instrument Cluster");
-    gn = prm_u16(g, gn, 2, 64);
-    gn = prm_u16(g, gn, 3, 64);
-    gn = prm_u16(g, gn, 4, 64);
-    gn = prm_u16(g, gn, 5, 64);
-    gn = prm_u16(g, gn, 6, 8);
-    at = prm(b, at, 30, g, gn);
+    /* Car-verified on iOS 27.2.1 (2026-12-06): advertising 0xFFFB/0xFFFA/0xFFFC in params 6 & 7 without
+     * group 22 is accepted immediately on the first 0x1D01 and iPhone subscribes with 0xFFFA (mask 0xf). */
+    if (!l->basic && loc_enabled() && l->loc_try == 0)
+        say("%s: advertising LocationInformation (0xFFFA/0xFFFB/0xFFFC, gps=%d spd=%d)",
+            l->name, loc_gps_enabled(), loc_spd_enabled());
     /* The car's own Bluetooth is not named here (user 2026-12-01): the iPhone keeps it as a device of its own, apart
      * from the CarPlay car (the 2026-11-27 car-bt component and "Replace Bluetooth address" helped nothing) */
     if (wl) {
@@ -314,6 +338,21 @@ static int send_identification(struct link* l)
         gn = prm(g, gn, 5, 0, 0);
         at = prm(b, at, 24, g, gn);
     }
+    /* A route guidance display (iOS 27.0.1, F07, 2026-11-24): without one in the identification the iPhone accepts
+     * 5200 but never sends 5201 / 5202. Group 30: 0 identifier, 1 name, 2..5 the longest road / destination /
+     * road-after / description text, 6 how many manoeuvres it keeps, 7..8 lane guidance description / storage. */
+    gn = prm_u16(g, 0, 0, ROUTE_GUIDANCE_ID(cp));
+    gn = prm_str(g, gn, 1, "Instrument Cluster");
+    gn = prm_u16(g, gn, 2, 64);
+    gn = prm_u16(g, gn, 3, 64);
+    gn = prm_u16(g, gn, 4, 64);
+    gn = prm_u16(g, gn, 5, 64);
+    gn = prm_u16(g, gn, 6, 8);
+    if (!l->basic) {
+        gn = prm_u16(g, gn, 7, 64);
+        gn = prm_u16(g, gn, 8, 8);
+    }
+    at = prm(b, at, 30, g, gn);
     return csm_send(l, 0x1d01, b, at);
 }
 
@@ -350,9 +389,25 @@ static void start_control(struct link* l)
     unsigned char b[512], g[64];
     unsigned at, gn;
     if (!l->cp->wireless) {
-        at = prm_u16(b, 0, 0, 1000);   /* 1000 mA for the iPhone */
-        at = prm_u8(b, at, 1, 1);      /* charging */
-        csm_send(l, 0xae03, b, at);
+        unsigned ma = 800;   /* 800 mA default for F10/F18 NBT USB port (overridable via carplay.ma) */
+        const char* env_ma = getenv("NBT_CP_MA");
+        FILE* fma = fopen("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.ma", "r");
+        if (fma) {
+            unsigned v = 0;
+            if (fscanf(fma, "%u", &v) == 1)
+                ma = v;
+            fclose(fma);
+        } else if (env_ma && env_ma[0]) {
+            ma = (unsigned)strtoul(env_ma, 0, 10);
+        }
+        if (ma > 0) {
+            say("%s: PowerSourceUpdate %u mA", l->name, ma);
+            at = prm_u16(b, 0, 0, ma);
+            at = prm_u8(b, at, 1, 1);      /* charging */
+            csm_send(l, 0xae03, b, at);
+        } else {
+            say("%s: PowerSourceUpdate skipped (carplay.ma=0)", l->name);
+        }
     }
     gn = prm(g, 0, 1, 0, 0);       /* NowPlaying: title, duration, album, artist, artwork id */
     gn = prm(g, gn, 4, 0, 0);
@@ -749,12 +804,259 @@ static void commands(struct link* l)
         say("%s: command \"%s\" not known", l->name, line);
 }
 
+/* ---- CarPlay route guidance -> /fs/ram3/nbt-aa-native/nav.state (read by nbt_cluster) ----
+ * Ported from upstream JayJay3071/nbt-android-auto (car-tested on F07 6WB, adapted to multi-link wired/wireless):
+ *   5201 RouteGuidanceUpdate: state (1: 1 guiding, 6 proceed to route), dist metres (10), dist text (11),
+ *        unit (12: 0 km, 1 mi, 2 m, 3 yd, 4 ft), manoeuvre indices (13), lane index (16), lanes showing (18)
+ *   5202 RouteGuidanceManeuverUpdate: index (1), type (3), road after (4), junction roads (10), exit angle (11)
+ *   5204 RouteGuidanceLaneGuidanceInformation: index (1), per-lane group (2: status 1, angles 2, driver angle 3) */
+#define NAV_STATE "/fs/ram3/nbt-aa-native/nav.state"
+static struct {
+    int type, angle;
+    char road[124];
+    char exits[36];
+} g_man[64];
+static struct {
+    unsigned seq, state, unit, cur, next, has_next, lane, lanes_on;
+    long long dist, written;
+    char dist_text[16];
+} g_rg;
+static char g_lanes[16][40];
+#define RG_GUIDING (g_rg.state == 1 || g_rg.state == 6)
+
+static int rg_nav_type(unsigned t)
+{
+    switch (t) {
+    case 1: case 20: return 7;                       /* left */
+    case 2: case 21: return 8;                       /* right */
+    case 47: return 9;                               /* sharp left */
+    case 48: return 10;                              /* sharp right */
+    case 49: return 5;                               /* slight left */
+    case 50: return 6;                               /* slight right */
+    case 13: return 3;                               /* keep left */
+    case 14: return 4;                               /* keep right */
+    case 4: case 18: case 26: return 11;             /* U-turn */
+    case 22: case 52: return 13;                     /* ramp / motorway fork left */
+    case 8: case 23: case 53: return 14;             /* ... right */
+    case 10: case 12: case 24: case 25: case 27: return 39;   /* arrival */
+    case 6: case 7: case 19: return 34;              /* roundabout */
+    default: return t >= 28 && t <= 46 ? 34 : 0;     /* roundabout exit 1..19; else straight */
+    }
+}
+
+static void rg_write_locked(void)
+{
+    char buf[512];
+    const int on = RG_GUIDING && g_rg.cur < 64;
+    const int two = on && g_rg.has_next && g_rg.next < 64;
+    const int type = on ? rg_nav_type((unsigned)g_man[g_rg.cur].type) : 0;
+    const int m = snprintf(buf, sizeof(buf),
+                           "seq=%u\nstatus=%d\ntype=%d\nangle=%d\nhas_angle=%d\ndist_m=%lld\ndist_text=%s\nunit=%u\n"
+                           "road=%s\ntype2=%d\nroad2=%s\nlanes=%s\nexits=%s\n",
+                           ++g_rg.seq, on, type, on ? 180 - g_man[g_rg.cur].angle : 0, type == 34, g_rg.dist,
+                           g_rg.dist_text, g_rg.unit, on ? g_man[g_rg.cur].road : "",
+                           two ? rg_nav_type((unsigned)g_man[g_rg.next].type) : -1,
+                           two ? g_man[g_rg.next].road : "",
+                           on && g_rg.lanes_on && g_rg.lane < 16 ? g_lanes[g_rg.lane] : "",
+                           type == 34 ? g_man[g_rg.cur].exits : "");
+    if (m > 0 && m < (int)sizeof(buf)) {
+        cluster_write(NAV_STATE, buf);
+        g_rg.written = ms_now();
+    }
+}
+
+static void rg_manoeuvre(struct link* l, const unsigned char* p, unsigned n)
+{
+    unsigned len, i, at = 0, elen = 0;
+    const unsigned char* v = prm_find(p, n, 1, &len);
+    if (!v || len < 2 || (i = get16(v)) >= 64)
+        return;
+    pthread_mutex_lock(&g_rg_mx);
+    while (at + 4 <= n) {
+        const unsigned pl = get16(p + at);
+        if (pl < 4 || at + pl > n)
+            break;
+        if (get16(p + at + 2) == 10 && pl >= 6 && elen + 6 < sizeof(g_man[i].exits)) {
+            const int a = (short)get16(p + at + 4);
+            if (a > -160 && a < 160)
+                elen += (unsigned)snprintf(g_man[i].exits + elen, sizeof(g_man[i].exits) - elen, "%s%d",
+                                           elen ? "," : "", 180 - a);
+        }
+        at += pl;
+    }
+    g_man[i].exits[elen] = 0;
+    if ((v = prm_find(p, n, 3, &len)) != 0 && len >= 1)
+        g_man[i].type = v[0];
+    if ((v = prm_find(p, n, 11, &len)) != 0 && len >= 2)
+        g_man[i].angle = (short)get16(v);
+    g_man[i].road[0] = 0;
+    if ((v = prm_find(p, n, 4, &len)) != 0 && len > 1)
+        text_of(g_man[i].road, sizeof(g_man[i].road), v, len);
+    if (!g_man[i].road[0] && (v = prm_find(p, n, 2, &len)) != 0 && len > 1)
+        text_of(g_man[i].road, sizeof(g_man[i].road), v, len);
+    if (g_man[i].road[0])
+        say("%s: manoeuvre %u: type %d road '%s'", l->name, i, g_man[i].type, g_man[i].road);
+    if (rg_nav_type((unsigned)g_man[i].type) == 34)
+        say("%s: manoeuvre %u: roundabout type %d, exit %d deg, others %s", l->name, i, g_man[i].type,
+            g_man[i].angle, g_man[i].exits);
+    if (RG_GUIDING && (i == g_rg.cur || (g_rg.has_next && i == g_rg.next)))
+        rg_write_locked();
+    pthread_mutex_unlock(&g_rg_mx);
+}
+
+static int rg_lane_shape(int a)
+{
+    const int right = a > 0, m = a < 0 ? -a : a;
+    return m < 20 ? 1 : m < 68 ? 2 + right : m < 113 ? 4 + right : m < 170 ? 6 + right : 8 + right;
+}
+
+static void rg_lanes(const unsigned char* p, unsigned n)
+{
+    unsigned len, i, at = 0, outlen = 0;
+    const unsigned char* v = prm_find(p, n, 1, &len);
+    if (!v || len < 2 || (i = get16(v)) >= 16)
+        return;
+    pthread_mutex_lock(&g_rg_mx);
+    while (at + 4 <= n) {
+        const unsigned gl = get16(p + at), id = get16(p + at + 2);
+        unsigned sl, al;
+        const unsigned char *s, *a;
+        if (gl < 4 || at + gl > n)
+            break;
+        if (id == 2 && outlen + 6 < sizeof(g_lanes[i])) {
+            const unsigned char* g = p + at + 4;
+            const int take = (s = prm_find(g, gl - 4, 1, &sl)) != 0 && sl >= 1 && s[0] != 0;
+            a = take ? prm_find(g, gl - 4, 3, &al) : 0;
+            if (!a || al < 2)
+                a = prm_find(g, gl - 4, 2, &al);
+            outlen += (unsigned)snprintf(g_lanes[i] + outlen, sizeof(g_lanes[i]) - outlen, "%s%d%c",
+                                         outlen ? "," : "", a && al >= 2 ? rg_lane_shape((short)get16(a)) : 1,
+                                         take ? 'h' : 'o');
+        }
+        at += gl;
+    }
+    g_lanes[i][outlen] = 0;
+    if (g_rg.lanes_on && g_rg.lane == i)
+        rg_write_locked();
+    pthread_mutex_unlock(&g_rg_mx);
+}
+
+static void rg_update(struct link* l, const unsigned char* p, unsigned n)
+{
+    static const unsigned char units[5] = {3, 5, 1, 7, 6};   /* -> nav.state: km, mi, m, yd, ft */
+    unsigned len;
+    const unsigned char* v;
+    pthread_mutex_lock(&g_rg_mx);
+    if ((v = prm_find(p, n, 1, &len)) != 0 && len >= 1) {
+        if (v[0] != g_rg.state)
+            say("%s: route guidance state %u", l->name, v[0]);
+        g_rg.state = v[0];
+    }
+    const int have_dist = (v = prm_find(p, n, 10, &len)) != 0 && len >= 4;
+    if (have_dist)
+        g_rg.dist = get32(v);
+    if ((v = prm_find(p, n, 12, &len)) != 0 && len >= 1)
+        g_rg.unit = v[0] < 5 ? units[v[0]] : 0;
+    if ((v = prm_find(p, n, 11, &len)) != 0)
+        text_of(g_rg.dist_text, sizeof(g_rg.dist_text), v, len);
+    else if (have_dist && (g_rg.unit == 0 || g_rg.unit == 1 || g_rg.unit == 3)) {
+        if (g_rg.dist < 1000) {
+            snprintf(g_rg.dist_text, sizeof(g_rg.dist_text), "%lld", g_rg.dist);
+            g_rg.unit = 1;
+        } else {
+            snprintf(g_rg.dist_text, sizeof(g_rg.dist_text), "%.1f", (double)g_rg.dist / 1000.0);
+            g_rg.unit = 3;
+        }
+    }
+    if ((v = prm_find(p, n, 13, &len)) != 0 && len >= 2) {
+        g_rg.cur = get16(v);
+        g_rg.has_next = len >= 4;
+        if (g_rg.has_next)
+            g_rg.next = get16(v + 2);
+    }
+    if ((v = prm_find(p, n, 16, &len)) != 0 && len >= 2)
+        g_rg.lane = get16(v);
+    if ((v = prm_find(p, n, 18, &len)) != 0 && len >= 1)
+        g_rg.lanes_on = v[0];
+    rg_write_locked();
+    pthread_mutex_unlock(&g_rg_mx);
+}
+
+static void rg_keepalive(void)
+{
+    pthread_mutex_lock(&g_rg_mx);
+    if (RG_GUIDING && ms_now() - g_rg.written > 5000)
+        rg_write_locked();
+    pthread_mutex_unlock(&g_rg_mx);
+}
+
+static void rg_clear(void)
+{
+    pthread_mutex_lock(&g_rg_mx);
+    memset(&g_rg, 0, sizeof(g_rg));
+    memset(g_man, 0, sizeof(g_man));
+    memset(g_lanes, 0, sizeof(g_lanes));
+    unlink(NAV_STATE);
+    pthread_mutex_unlock(&g_rg_mx);
+}
+
+static void loc_tick(struct link* l, long long now)
+{
+    struct cp_loc_sample s;
+    unsigned char out[1024];
+    unsigned at = 0;
+    char nmea[256];
+    int send_gps, send_spd;
+    if (!l->loc_mask || !l->started)
+        return;
+    if (!l->loc_cfg_at || now - l->loc_cfg_at >= 1000) {
+        const int gps_on = loc_gps_enabled();
+        const int spd_on = loc_spd_enabled();
+        if (l->loc_cfg_at && (gps_on != l->loc_gps_on || spd_on != l->loc_spd_on))
+            say("%s: loc settings changed live (gps=%d spd=%d)", l->name, gps_on, spd_on);
+        l->loc_gps_on = gps_on;
+        l->loc_spd_on = spd_on;
+        l->loc_cfg_at = now;
+    }
+    send_gps = l->loc_gps_on && (l->loc_mask & (CP_LOC_REQ_GPGGA | CP_LOC_REQ_GPRMC)) && (now - l->loc_gps_at >= 1000);
+    send_spd = l->loc_spd_on && (l->loc_mask & CP_LOC_REQ_PASCD) && (now - l->loc_spd_at >= 200);
+    if (!send_gps && !send_spd)
+        return;
+    if (!loc_read_sample(&s))
+        return;
+    /* Emit 1 Hz $GPGGA/$GPRMC only when car GPS is enabled; when only wheel speed is enabled, send $PASCD alone
+     * so iOS keeps using the iPhone's internal GNSS/IMU paired with the vehicle's wheel speed. */
+    if (send_gps) {
+        if ((l->loc_mask & CP_LOC_REQ_GPGGA) && loc_format_gpgga(&s, nmea, sizeof(nmea)) > 0)
+            at = prm_str(out, at, 0, nmea);
+        if ((l->loc_mask & CP_LOC_REQ_GPRMC) && loc_format_gprmc(&s, nmea, sizeof(nmea)) > 0)
+            at = prm_str(out, at, 0, nmea);
+        l->loc_gps_at = now;
+    }
+    if (send_spd && (s.flags & CP_LOC_F_SPEED)) {
+        if (loc_format_pascd(&s, (double)now / 1000.0, 0, 0, 0, nmea, sizeof(nmea)) > 0)
+            at = prm_str(out, at, 0, nmea);
+        l->loc_spd_at = now;
+    }
+    if (at > 0) {
+        const int fix = (l->loc_gps_on && (s.flags & CP_LOC_F_GPS) && s.fix_quality > 0) ? 1 : 0;
+        if (fix != l->loc_last_fix || !l->loc_log_at || now - l->loc_log_at >= 30000) {
+            l->loc_last_fix = fix;
+            l->loc_log_at = now;
+            say("%s: loc gps=%d spd=%d fix=%d sats=%u hdop=%.1f hdg=%.0f spd=%.2fm/s gear=%c",
+                l->name, l->loc_gps_on, l->loc_spd_on, fix, (unsigned)s.sats, (double)s.hdop,
+                s.heading_deg, (s.flags & CP_LOC_F_SPEED) ? s.speed_mps : -1.0, s.gear ? s.gear : '?');
+        }
+        csm_send(l, LOC_SENT, out, at);
+    }
+}
+
 static void on_message(struct link* l, unsigned id, const unsigned char* p, unsigned n)
 {
     unsigned char out[1400], sig[128];
     unsigned at, len, sl;
     const unsigned char* v;
-    if (id != 0x5001 && id != 0xae01)
+    if (id != 0x5001 && id != 0xae01 && id != 0x5201 && id != 0x5202 && id != 0x5204)
         say("%s: <- %04x (%u bytes)", l->name, id, n + 6);
     switch (id) {
     case 0x1d00:
@@ -766,13 +1068,24 @@ static void on_message(struct link* l, unsigned id, const unsigned char* p, unsi
         break;
     case 0x1d03: {
         unsigned a = 0;
+        int rej_loc = 0, rej_other = 0;
         say("%s: identification REJECTED", l->name);
         while (a + 4 <= n) {
-            const unsigned k = get16(p + a);
-            say("%s:   parameter %u", l->name, get16(p + a + 2));
+            const unsigned k = get16(p + a), pid = get16(p + a + 2);
+            say("%s:   parameter %u", l->name, pid);
+            if (pid == 22 || pid == 20)
+                rej_loc = 1;
+            else
+                rej_other = 1;
             if (k < 4)
                 break;
             a += k;
+        }
+        if (rej_loc && !rej_other && !l->basic && loc_enabled() && l->loc_try == 0) {
+            l->loc_try = 1;
+            say("%s: retrying identification without LocationInformation (keeping phone lists & lanes)", l->name);
+            send_identification(l);
+            break;
         }
         if (!l->basic) {   /* once more without the cluster's messages: CarPlay as before, no cluster phone lists */
             l->basic = 1;
@@ -861,6 +1174,25 @@ static void on_message(struct link* l, unsigned id, const unsigned char* p, unsi
         break;
     case 0x4171:
         lists(l, p, n);
+        break;
+    case 0x5201:
+        rg_update(l, p, n);
+        break;
+    case 0x5202:
+        rg_manoeuvre(l, p, n);
+        break;
+    case 0x5204:
+        rg_lanes(p, n);
+        break;
+    case LOC_START:
+        l->loc_mask = loc_parse_start(p, n);
+        l->loc_gps_at = l->loc_spd_at = l->loc_log_at = l->loc_cfg_at = 0;
+        l->loc_last_fix = -1;
+        say("%s: StartLocationInformation (mask 0x%x)", l->name, l->loc_mask);
+        break;
+    case LOC_STOP:
+        l->loc_mask = 0;
+        say("%s: StopLocationInformation", l->name);
         break;
     default:
         break;
@@ -1011,7 +1343,7 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
     }
     while (!g_stop && !l->failed && !usb_gone()) {
         unsigned char b[16384];
-        const int n = io->read(io->ctx, b, sizeof(b), 300);
+        const int n = io->read(io->ctx, b, sizeof(b), l->loc_mask ? 50 : 300);
         const long long now = ms_now();
         if (n < 0) {
             say("%s: the connection ended", l->name);
@@ -1025,6 +1357,10 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
             link_in(l);
         }
         commands(l);
+        if (mode != IAP2_BLUETOOTH) {
+            rg_keepalive();
+            loc_tick(l, now);
+        }
         if (l->lists_at && now >= l->lists_at) {
             l->lists_at = 0;
             if (!l->lists_seen) {
@@ -1059,6 +1395,7 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
         memset(&g_rec, 0, sizeof(g_rec));
         memset(&g_fav, 0, sizeof(g_fav));
         g_np.written[0] = 0;
+        rg_clear();
     }
     r = l->authenticated ? 0 : -1;
     while (l->queued)

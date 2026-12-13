@@ -52,7 +52,7 @@ def payload_dir():
 
 # --------------------------------------------------------------------------------------------------------------------
 # texts
-def _is_german():
+def _detect_lang():
     names = [os.environ.get(k, '') for k in ('LC_ALL', 'LC_MESSAGES', 'LANG')]
     try:
         names.append(locale.getlocale()[0] or '')
@@ -61,61 +61,132 @@ def _is_german():
     if sys.platform == 'win32':
         try:
             import ctypes
-            if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 0x07:
-                return True
+            primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff
+            if primary == 0x04:
+                return 'zh'
+            if primary == 0x07:
+                return 'de'
         except Exception:
             pass
-    return any(n.lower().startswith(('de', 'german')) for n in names)
+    if sys.platform == 'darwin' and not any(names):
+        try:
+            import subprocess
+            out = subprocess.check_output(['defaults', 'read', '-g', 'AppleLocale'], stderr=subprocess.DEVNULL)
+            names.append(out.decode('utf-8', 'ignore').strip())
+        except Exception:
+            pass
+    for n in names:
+        low = n.lower()
+        if low.startswith(('zh', 'chinese')):
+            return 'zh'
+        if low.startswith(('de', 'german')):
+            return 'de'
+    return 'en'
 
 
-GERMAN = _is_german()
+LANG = _detect_lang()
 T = {
-    'host': ('IP-Adresse des NBT', 'NBT IP address'),
-    'port': ('Port', 'Port'),
-    'user': ('Benutzer', 'User'),
-    'password': ('Passwort', 'Password'),
-    'install': ('Installieren / Aktualisieren', 'Install / Update'),
-    'uninstall': ('Deinstallieren', 'Uninstall'),
-    'logs': ('Diagnose-Logs speichern', 'Save diagnostic logs'),
-    'intro': ('Laptop per Ethernet (ENET) mit dem Auto verbinden, Zuendung an, IP und root-Passwort eingeben.',
-              'Connect the laptop to the car via Ethernet (ENET), ignition on, enter IP and root password.'),
-    'confirm_uninstall': ('Android Auto wirklich vom NBT entfernen?', 'Really remove Android Auto from the NBT?'),
-    'done_install': ('Fertig. Jetzt das iDrive neu starten (Ein/Aus-Knopf ca. 30 s halten). Danach: ConnectedDrive -> '
-                     'CarPlay / Android Auto.',
-                     'Done. Now restart iDrive (hold the power button for about 30 s). Then: ConnectedDrive -> '
-                     'CarPlay / Android Auto.'),
-    'done_uninstall': ('Entfernt. Nach dem naechsten iDrive-Neustart ist der Menuepunkt weg.',
-                       'Removed. The menu entry is gone after the next iDrive restart.'),
-    'busy': ('Bitte warten ...', 'Please wait ...'),
-    'rebooting': ('Starte die Head Unit neu (nbt_reset ueber das Gateway) ...',
-                  'Rebooting the head unit (nbt_reset through the gateway) ...'),
-    'rebooted': ('Die Head Unit startet neu.', 'The head unit is rebooting.'),
-    'gateway_found': ('Gateway des Autos gefunden und gespeichert (fuer "System neu starten"): %s',
-                      'Found and stored the gateway of the car (for "Restart system"): %s'),
-    'gateway_missing': ('Gateway des Autos nicht gefunden: "System neu starten" auf der Seite geht erst, wenn seine '
-                        'IP-Adresse eingetragen ist. Dazu die Adresse oben ins Feld "Gateway" schreiben (zeigen z. B. '
-                        'ISTA oder E-Sys an) und noch einmal installieren.',
-                        'The gateway of the car was not found: "Restart system" on the page only works once its IP '
-                        'address is set. Enter it in the "Gateway" field above (shown e.g. by ISTA or E-Sys) and '
-                        'install again.'),
-    'gateway': ('Gateway (fuer "System neu starten")', 'Gateway (for "Restart system")'),
-    'gateway_search': ('Suchen', 'Search'),
-    'gateway_searching': ('Suche das Gateway des Autos ...', 'Searching for the gateway of the car ...'),
-    'gateway_search_found': ('Gateway gefunden: %s', 'Gateway found: %s'),
-    'gateway_search_none': ('Kein Gateway gefunden. Ist das Kabel am Auto und die Zuendung an? Die Adresse kann auch '
-                            'von Hand eingetragen werden.',
-                            'No gateway found. Is the cable in the car and the ignition on? The address can also be '
-                            'entered by hand.'),
-    'gateway_bad': ('Die Gateway-Adresse ist keine IPv4-Adresse: %s', 'The gateway address is not an IPv4 address: %s'),
-    'gateway_stored': ('Gateway gespeichert (fuer "System neu starten"): %s', 'Stored the gateway (for "Restart system"): %s'),
-    'no_paramiko': ('Das Python-Paket "paramiko" fehlt: pip install paramiko',
-                    'The Python package "paramiko" is missing: pip install paramiko'),
-    'error': ('Fehler', 'Error'),
+    'app_title': {'de': 'NBT CarPlay / Android Auto Installer',
+                  'en': 'NBT CarPlay / Android Auto Installer',
+                  'zh': 'NBT CarPlay / Android Auto 安装器'},
+    'host': {'de': 'IP-Adresse des NBT', 'en': 'NBT IP address', 'zh': 'NBT 主机 IP 地址'},
+    'port': {'de': 'Port', 'en': 'Port', 'zh': '端口'},
+    'user': {'de': 'Benutzer', 'en': 'User', 'zh': '用户名'},
+    'password': {'de': 'Passwort', 'en': 'Password', 'zh': '密码'},
+    'install': {'de': 'Installieren / Aktualisieren', 'en': 'Install / Update', 'zh': '安装 / 更新'},
+    'uninstall': {'de': 'Deinstallieren', 'en': 'Uninstall', 'zh': '卸载'},
+    'logs': {'de': 'Diagnose-Logs speichern', 'en': 'Save diagnostic logs', 'zh': '导出诊断日志'},
+    'intro': {
+        'de': 'Laptop per Ethernet (ENET) mit dem Auto verbinden, Zuendung an, IP und root-Passwort eingeben.',
+        'en': 'Connect the laptop to the car via Ethernet (ENET), ignition on, enter IP and root password.',
+        'zh': '请通过 ENET 网线连接电脑与车辆，打开点火开关，然后输入 NBT 主机 IP 和 root 密码。',
+    },
+    'confirm_uninstall': {
+        'de': 'CarPlay / Android Auto wirklich vom NBT entfernen?',
+        'en': 'Really remove CarPlay / Android Auto from the NBT?',
+        'zh': '确定要从 NBT 主机卸载 CarPlay / Android Auto 吗？',
+    },
+    'done_install': {
+        'de': 'Fertig. Jetzt das iDrive neu starten (Ein/Aus-Knopf ca. 30 s halten). Danach: ConnectedDrive -> CarPlay / Android Auto.',
+        'en': 'Done. Now restart iDrive (hold the power button for about 30 s). Then: ConnectedDrive -> CarPlay / Android Auto.',
+        'zh': '安装完成。请长按音量旋钮约 30 秒重启 iDrive，重启后在“互联驾驶 -> CarPlay / Android Auto”中打开。',
+    },
+    'done_uninstall': {
+        'de': 'Entfernt. Nach dem naechsten iDrive-Neustart ist der Menuepunkt weg.',
+        'en': 'Removed. The menu entry is gone after the next iDrive restart.',
+        'zh': '卸载完成。重启 iDrive 后菜单入口将被移除。',
+    },
+    'busy': {'de': 'Bitte warten ...', 'en': 'Please wait ...', 'zh': '请稍候...'},
+    'rebooting': {
+        'de': 'Starte die Head Unit neu (nbt_reset ueber das Gateway) ...',
+        'en': 'Rebooting the head unit (nbt_reset through the gateway) ...',
+        'zh': '正在通过网关重启主机（nbt_reset）...',
+    },
+    'rebooted': {'de': 'Die Head Unit startet neu.', 'en': 'The head unit is rebooting.', 'zh': '主机正在重启。'},
+    'gateway_found': {
+        'de': 'Gateway des Autos gefunden und gespeichert (fuer "System neu starten"): %s',
+        'en': 'Found and stored the gateway of the car (for "Restart system"): %s',
+        'zh': '已自动识别并保存车辆网关地址（用于“重启主机”）：%s',
+    },
+    'gateway_missing': {
+        'de': 'Gateway des Autos nicht gefunden: "System neu starten" auf der Seite geht erst, wenn seine IP-Adresse eingetragen ist. Dazu die Adresse oben ins Feld "Gateway" schreiben (zeigen z. B. ISTA oder E-Sys an) und noch einmal installieren.',
+        'en': 'The gateway of the car was not found: "Restart system" on the page only works once its IP address is set. Enter it in the "Gateway" field above (shown e.g. by ISTA or E-Sys) and install again.',
+        'zh': '未自动发现车辆网关：车机页面中的“重启主机”需要网关 IP。请在上方“网关地址”栏填写（可在 ISTA 或 E-Sys 查看）后重新安装。',
+    },
+    'gateway': {
+        'de': 'Gateway (fuer "System neu starten")',
+        'en': 'Gateway (for "Restart system")',
+        'zh': '网关地址（用于重启主机）',
+    },
+    'gateway_search': {'de': 'Suchen', 'en': 'Search', 'zh': '自动搜索'},
+    'gateway_searching': {
+        'de': 'Suche das Gateway des Autos ...',
+        'en': 'Searching for the gateway of the car ...',
+        'zh': '正在搜索车辆网关...',
+    },
+    'gateway_search_found': {'de': 'Gateway gefunden: %s', 'en': 'Gateway found: %s', 'zh': '已找到网关：%s'},
+    'gateway_search_none': {
+        'de': 'Kein Gateway gefunden. Ist das Kabel am Auto und die Zuendung an? Die Adresse kann auch von Hand eingetragen werden.',
+        'en': 'No gateway found. Is the cable in the car and the ignition on? The address can also be entered by hand.',
+        'zh': '未搜索到网关。请检查 ENET 线连接和车辆通电状态，也可手动填写 IP。',
+    },
+    'gateway_bad': {
+        'de': 'Die Gateway-Adresse ist keine IPv4-Adresse: %s',
+        'en': 'The gateway address is not an IPv4 address: %s',
+        'zh': '网关地址不是有效的 IPv4 地址：%s',
+    },
+    'gateway_stored': {
+        'de': 'Gateway gespeichert (fuer "System neu starten"): %s',
+        'en': 'Stored the gateway (for "Restart system"): %s',
+        'zh': '已保存网关地址（用于“重启主机”）：%s',
+    },
+    'no_paramiko': {
+        'de': 'Das Python-Paket "paramiko" fehlt: pip install "paramiko>=3.4,<4"',
+        'en': 'The Python package "paramiko" is missing: pip install "paramiko>=3.4,<4"',
+        'zh': '缺少 Python 依赖 paramiko，请运行：pip install "paramiko>=3.4,<4"',
+    },
+    'error': {'de': 'Fehler', 'en': 'Error', 'zh': '错误'},
+    'auth_failed': {
+        'de': 'Anmeldung fehlgeschlagen: Benutzer oder Passwort falsch.',
+        'en': 'Login failed: wrong user or password.',
+        'zh': 'SSH 登录失败：用户名或密码错误。',
+    },
+    'conn_failed': {
+        'de': 'Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.',
+        'en': 'No connection to %s:%d (%s). Cable, IP address and ignition?',
+        'zh': '无法连接到 %s:%d（%s）。请检查 ENET 网线、IP 地址与车辆通电状态。',
+    },
+    'host_key_old': {
+        'de': 'Das NBT bietet nur ssh-rsa Host-Keys, was paramiko %s nicht mehr unterstuetzt. Bitte paramiko 3.x nutzen: pip install "paramiko>=3.4,<4"',
+        'en': 'The NBT only offers ssh-rsa host keys, which paramiko %s no longer supports. Use paramiko 3.x: pip install "paramiko>=3.4,<4"',
+        'zh': 'NBT 主机仅支持旧版 ssh-rsa 密钥，当前 paramiko %s 已移除支持。请安装 3.x 版本：pip install "paramiko>=3.4,<4"',
+    },
 }
 
 
 def tr(key):
-    return T[key][0 if GERMAN else 1]
+    entry = T[key]
+    return entry.get(LANG, entry['en'])
 
 
 class InstallError(Exception):
@@ -137,17 +208,13 @@ class Nbt:
                                 look_for_keys=False, allow_agent=False, timeout=20, banner_timeout=60,
                                 auth_timeout=60)
         except paramiko.AuthenticationException:
-            raise InstallError('Login failed: wrong user or password.' if not GERMAN else
-                               'Anmeldung fehlgeschlagen: Benutzer oder Passwort falsch.')
+            raise InstallError(tr('auth_failed'))
         except paramiko.SSHException as exc:
             if 'host key' in str(exc).lower():
-                raise InstallError('The NBT only offers ssh-rsa host keys, which paramiko %s no longer supports. '
-                                   'Use paramiko 3.x: pip install "paramiko>=3.4,<4"' % paramiko.__version__)
+                raise InstallError(tr('host_key_old') % paramiko.__version__)
             raise InstallError('SSH error: %s' % exc)
         except (socket.timeout, OSError) as exc:
-            raise InstallError(('No connection to %s:%d (%s). Cable, IP address and ignition?' if not GERMAN else
-                                'Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.')
-                               % (host, port, exc))
+            raise InstallError(tr('conn_failed') % (host, port, exc))
         key = self.client.get_transport().get_remote_server_key()
         self.log('SSH %s@%s:%d  host key %s %s' % (user, host, port, key.get_name(),
                                                    hashlib.sha256(key.asbytes()).hexdigest()[:32]))
@@ -454,7 +521,7 @@ def run_gui(args):
     from tkinter import filedialog, messagebox, scrolledtext, ttk
 
     root = tk.Tk()
-    root.title(APP_NAME)
+    root.title(tr('app_title'))
     root.minsize(640, 460)
     frame = ttk.Frame(root, padding=12)
     frame.pack(fill='both', expand=True)
@@ -560,7 +627,7 @@ def run_gui(args):
     widgets.append(search)
 
     def do_uninstall():
-        if messagebox.askyesno(APP_NAME, tr('confirm_uninstall')):
+        if messagebox.askyesno(tr('app_title'), tr('confirm_uninstall')):
             start('uninstall')
 
     def do_logs():
@@ -595,10 +662,14 @@ def main():
     parser.add_argument('--force', action='store_true', help='install: write every file, also the unchanged ones')
     parser.add_argument('--gateway', default='', help='install: IP address of the car\'s gateway for "Restart system" '
                                                       '(default: searched)')
+    parser.add_argument('--lang', choices=['zh', 'en', 'de'], help='override UI language (default: auto)')
     # development only: key login and installing below a test directory (e.g. in a QNX build VM)
     parser.add_argument('--key', help=argparse.SUPPRESS)
     parser.add_argument('--root', default='', help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.lang:
+        global LANG
+        LANG = args.lang
     if args.cli:
         try:
             run_cli(args)

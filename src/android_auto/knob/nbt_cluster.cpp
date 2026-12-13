@@ -19,6 +19,7 @@
 // Reads /fs/ram3/nbt-aa-native/nav.state (written by the AA session from the phone's navigation status).
 // usage: nbt_cluster [--seconds N]      Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
 #include "most/client.hpp"
+#include "cluster_text.hpp"
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
@@ -39,9 +40,11 @@ long long nowMs() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); retur
 
 const uint16_t kKombi = 0x0101;
 const uint8_t kFb = 0x82;
-const unsigned kIconA = 0x18, kIconB = 0x19;         // RoadIcon bitmap areas, 305 x 44 (the top line)
-const unsigned kLanes = 0x23, kLanesAlt = 0x24;     // flat strip at the bottom, 283 x 40: lane row
-const unsigned kArea = 0x17, kStreet = 0x1a, kDist = 0x1b, kUnit = 0x1c, kDraw = 0x1f, kOther = 0x20, kBar = 0x35;
+unsigned g_iconA = 0x18, g_iconB = 0x19;             // RoadIcon bitmap areas (6WB: 305x44; 6WA: none)
+unsigned g_lanes = 0x23, g_lanesAlt = 0x24;          // lane row (6WB: 283x40; 6WA: 0x07/0x08 176x126)
+unsigned g_area = 0x17, g_street = 0x1a, g_dist = 0x1b, g_unit = 0x1c, g_draw = 0x1f, g_other = 0x20, g_bar = 0x35;
+bool g_is6wa = false;
+volatile int g_probe6wb = 0, g_probe6wa = 0;
 const int kNear = 1000;                              // metres: the maneuver arrow only from here on
 const uint8_t kColour = 0x02;                        // white in the palette test
 const uint8_t kLaneGrey = 0x0e;                      // grey in the palette test (lanes not to take)
@@ -49,6 +52,39 @@ const uint8_t kLaneLine = 0x03;                      // lane outlines
 const uint8_t kLine = 0x06;                          // outline width (219): 0x16 was far too thick (car 2026-11-08)
 const char* const kNav = "/fs/ram3/nbt-aa-native/nav.state";
 const char* const kAaState = "/fs/ram3/nbt-aa-state";
+const char* const kCjkFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster.cjk";
+const char* const kLayoutFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster.layout";
+const char* const kColorFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster.color";
+uint8_t g_6waColor = 0x04;                           // apnnavc full-brightness day-white / night-orange arrow colour
+cluster_text::CjkMode g_cjkMode = cluster_text::kUtf16Zero;
+int g_streetCols = 16;
+
+void loadTextConfig() {
+    const char* env = getenv("NBT_CLUSTER_CJK");
+    if (env && env[0]) {
+        g_cjkMode = cluster_text::parseCjkMode(env);
+    } else if (FILE* f = fopen(kCjkFile, "r")) {
+        char buf[32] = "";
+        if (fgets(buf, sizeof(buf), f)) {
+            buf[strcspn(buf, " \t\r\n")] = 0;
+            g_cjkMode = cluster_text::parseCjkMode(buf);
+        }
+        fclose(f);
+    }
+    const char* cols = getenv("NBT_CLUSTER_STREET_COLS");
+    if (cols && atoi(cols) >= 8 && atoi(cols) <= 40) g_streetCols = atoi(cols);
+    const char* col = getenv("NBT_CLUSTER_6WA_COLOR");
+    char colBuf[16] = "";
+    if (col && col[0]) snprintf(colBuf, sizeof(colBuf), "%s", col);
+    else if (FILE* f = fopen(kColorFile, "r")) {
+        if (fgets(colBuf, sizeof(colBuf), f)) colBuf[strcspn(colBuf, " \t\r\n")] = 0;
+        fclose(f);
+    }
+    if (colBuf[0]) {
+        unsigned long v = strtoul(colBuf, 0, 16);
+        if (v >= 1 && v <= 0x0f) g_6waColor = (uint8_t)v;
+    }
+}
 
 nbt::most::Client g_most;
 
@@ -59,20 +95,21 @@ unsigned g_pendNext = 0;
 pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 volatile long long g_bmwUntil = 0;
 volatile unsigned g_bmwResults = 0;
+volatile long long g_reinitAt = 0;
 
 bool g_probe = false;                                // --bmp: log every HUDTerminal answer
 void put16(std::vector<uint8_t>& b, int v) { b.push_back((uint8_t)((v >> 8) & 0xff)); b.push_back((uint8_t)(v & 0xff)); }
-void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4) {
+void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4, uint8_t op = 6) {
     nbt::most::Msg m;
     m.txType = tx; m.varTag = 1; m.varVal = 0;      // HUDTerminal: transmission type 4, TXControl 0 (as the NBT sets it)
-    m.dst = kKombi; m.src = 0; m.fblock = kFb; m.inst = 0; m.fkt = fkt; m.opType = 6; m.hdrTag = 0xFFFFu;
+    m.dst = kKombi; m.src = 0; m.fblock = kFb; m.inst = 0; m.fkt = fkt; m.opType = op; m.hdrTag = 0xFFFFu;
     m.data = data;
     pthread_mutex_lock(&g_mx);
     Pending& p = g_pend[g_pendNext++ % 128];
     p.fkt = fkt; p.inst0 = data.size() > 0 ? data[0] : 0; p.inst1 = data.size() > 1 ? data[1] : 0; p.t = nowMs(); p.used = false;
     pthread_mutex_unlock(&g_mx);
     g_most.send(m);
-    usleep(15000);                                   // a few ms between commands, like the NBT's own bursts
+    usleep(5000);                                    // 5 ms pacing between commands, matching OEM apnnavc bursts
 }
 // results of the cluster go to the NBT's own client; we see them on the tap. One that matches none of our commands of
 // the last 8 s = the iDrive navigation draws.
@@ -90,7 +127,17 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
         for (size_t i = 0; i < m.len && i < 24; ++i) o += snprintf(hex + o, sizeof(hex) - o, "%02X ", m.data[i]);
         printf("[bmp] answer fkt %03X op %X tx %u len %u: %s\n", m.fkt, m.op, m.txType, (unsigned)m.len, hex);
     }
+    if (m.fblock == kFb && m.src == kKombi && m.op == 0xF) {
+        printf("[cluster] ERROR fkt %03X len %u: %02X %02X %02X %02X\n", m.fkt, (unsigned)m.len,
+               m.len > 0 ? m.data[0] : 0, m.len > 1 ? m.data[1] : 0, m.len > 2 ? m.data[2] : 0, m.len > 3 ? m.data[3] : 0);
+        return;
+    }
     if (m.fblock != kFb || m.src != kKombi || m.op != 0xD) return;
+    if (m.fkt == 0xC04 && m.len >= 6) {
+        const unsigned inst = (unsigned)((m.data[0] << 8) | m.data[1]);
+        if (inst == 0x17) g_probe6wb = 1;
+        else if (inst == 0x01) g_probe6wa = 1;
+    }
     const long long t = nowMs();
     bool ours = false;
     pthread_mutex_lock(&g_mx);
@@ -115,47 +162,60 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
                    m.len > 0 ? m.data[0] : 0, m.len > 1 ? m.data[1] : 0, m.len > 2 ? m.data[2] : 0, m.len > 3 ? m.data[3] : 0, count);
         }
         if (count >= 4) { g_bmwUntil = t + 20000; ++g_bmwResults; }
+        if (m.fkt == 0x200 || m.fkt == 0x22B) {
+            bool oursArea = m.len < 4;
+            if (m.len >= 4) {
+                const unsigned a = (unsigned)((m.data[0] << 8) | m.data[1]);
+                const unsigned b = (unsigned)((m.data[2] << 8) | m.data[3]);
+                oursArea = (a == g_area || b == g_area || a == g_draw || b == g_draw ||
+                            a == g_street || b == g_street || a == g_bar || b == g_bar);
+            }
+            if (oursArea) g_reinitAt = t + (g_is6wa ? 500 : 2500);
+        }
     }
 }
 
 void visible(unsigned inst, bool on) { std::vector<uint8_t> b; put16(b, inst); b.push_back(on ? 1 : 0); send(0x204, b); }
+void switchVis(unsigned offInst, unsigned onInst) { std::vector<uint8_t> b; put16(b, offInst); put16(b, onInst); send(0x20E, b); }
 void clearInst(unsigned inst) { std::vector<uint8_t> b; put16(b, inst); send(0x220, b); }
+void lineColour(unsigned inst, uint8_t c) { std::vector<uint8_t> b; put16(b, inst); b.push_back(c); send(0x218, b, 4, 0); }
+void fillMode(unsigned inst, uint8_t m) { std::vector<uint8_t> b; put16(b, inst); b.push_back(m); send(0x21C, b); }
 void colour(unsigned inst, uint8_t c) { std::vector<uint8_t> b; put16(b, inst); b.push_back(c); send(0x21B, b); }
 void lineWidth(unsigned inst, uint8_t w) { std::vector<uint8_t> b; put16(b, inst); b.push_back(w); send(0x219, b); }
 void bar(int value) {
-    std::vector<uint8_t> b; put16(b, kBar);
+    std::vector<uint8_t> b; put16(b, g_bar);
     b.push_back(0); b.push_back(0); b.push_back((uint8_t)(value >> 8)); b.push_back((uint8_t)value);   // i32 value
     b.push_back(2); send(0x227, b);
 }
-// UTF-8 -> ISO-8859-15 (Latin-1 range directly, the euro sign, everything else '?')
-std::string toIso(const std::string& s) {
-    std::string o;
-    for (size_t i = 0; i < s.size();) {
-        unsigned char c = (unsigned char)s[i];
-        if (c < 0x80) { o += (char)c; ++i; continue; }
-        unsigned cp = 0; size_t n = 0;
-        if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; n = 2; } else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; n = 3; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; n = 4; } else { ++i; continue; }
-        if (i + n > s.size()) break;
-        for (size_t k = 1; k < n; ++k) cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3F);
-        i += n;
-        if (cp >= 0xA0 && cp <= 0xFF) o += (char)cp; else if (cp == 0x20AC) o += (char)0xA4; else o += '?';
+void text(unsigned inst, const std::string& utf8, cluster_text::CjkMode mode) {
+    if (g_is6wa) {
+        send(0x210, cluster_text::encodeHudText(inst, utf8, cluster_text::kUtf16Zero, true));
+        return;
     }
-    return o;
+    send(0x210, cluster_text::encodeHudText(inst, utf8, mode, false));
 }
-void text(unsigned inst, const std::string& iso) {
-    std::vector<uint8_t> b; put16(b, inst); b.push_back(1);          // 01 = ISO-8859-15 (car-verified, umlauts ok)
-    for (size_t i = 0; i < iso.size(); ++i) b.push_back((uint8_t)iso[i]);
-    b.push_back(0); send(0x210, b);
+void text(unsigned inst, const std::string& utf8) {
+    text(inst, utf8, g_cjkMode);
 }
 
-// ---- arrow geometry: outline of a thick path with an arrow head (plane 0x1F, y grows downwards) ----------------------
+// ---- arrow geometry: outline of a thick path with an arrow head (plane 0x1F / 0x05, y grows downwards) ---------------
 struct Pt { int x, y; };
 unsigned g_item = 0x80;
-unsigned g_inst = kDraw;                             // instance the polygons go to
+unsigned g_inst = 0x1f;                              // instance the polygons go to
 void polyline(const std::vector<Pt>& p, int type) {
     std::vector<uint8_t> b; put16(b, g_inst); put16(b, g_item++); b.push_back((uint8_t)type); b.push_back((uint8_t)p.size());
-    for (size_t i = 0; i < p.size(); ++i) { put16(b, p[i].x); put16(b, p[i].y); }
+    for (size_t i = 0; i < p.size(); ++i) {
+        int x = p[i].x, y = p[i].y;
+        if (g_is6wa && g_inst == g_draw) {
+            /* 6WA 0x07 (176x126, flat): unclipped zone left of bar 0x16 is x=8..112, y=26..120.
+             * Map 6WB arrow space (cx=116, y=18..140) so straight arrow aligns vertically with bar 0x16 (y=44..113). */
+            x = (int)floor(70.0 + (x - 116.0) * 0.52 + 0.5);
+            y = (int)floor(113.0 + (y - 140.0) * 0.56 + 0.5);
+            if (x < 8) x = 8; else if (x > 112) x = 112;
+            if (y < 26) y = 26; else if (y > 120) y = 120;
+        }
+        put16(b, x); put16(b, y);
+    }
     send(0x21D, b);
 }
 const double kPi = 3.14159265358979;
@@ -167,6 +227,39 @@ Pt P(double x, double y) { Pt p; p.x = (int)floor(x + 0.5); p.y = (int)floor(y +
 void arrowOutline(const std::vector<V>& path, double half = kHalf, double headLen = 28, double headHalf = 25, int type = 2) {
     const size_t n = path.size();
     if (n < 2) return;
+    if (g_is6wa && g_inst == g_draw) {
+        /* 6WA renders clockwise strictly convex 4-point filled polygons (type 3) in full-brightness day-white /
+         * night-orange theme colour via 0x218/0x21B=0x04 + 0x21C=0x03 (matching OEM apnnavc). Slightly bolder
+         * proportions match the visual weight of the distance digits and bar. */
+        const double h6 = half * 1.18, hl6 = headLen * 1.06, hh6 = headHalf * 1.12;
+        for (size_t i = 0; i + 1 < n; ++i) {
+            V d = norm(V{path[i + 1].x - path[i].x, path[i + 1].y - path[i].y});
+            V nn = { -d.y, d.x };
+            std::vector<Pt> q;
+            q.push_back(P(path[i + 1].x - nn.x * h6, path[i + 1].y - nn.y * h6));
+            q.push_back(P(path[i + 1].x + nn.x * h6, path[i + 1].y + nn.y * h6));
+            q.push_back(P(path[i].x + nn.x * h6, path[i].y + nn.y * h6));
+            q.push_back(P(path[i].x - nn.x * h6, path[i].y - nn.y * h6));
+            polyline(q, 3);
+        }
+        for (size_t i = 1; i + 1 < n; ++i) {
+            std::vector<Pt> cap;
+            cap.push_back(P(path[i].x - h6, path[i].y - h6));
+            cap.push_back(P(path[i].x + h6, path[i].y - h6));
+            cap.push_back(P(path[i].x + h6, path[i].y + h6));
+            cap.push_back(P(path[i].x - h6, path[i].y + h6));
+            polyline(cap, 3);
+        }
+        V d = norm(V{path[n - 1].x - path[n - 2].x, path[n - 1].y - path[n - 2].y}), nn = { -d.y, d.x };
+        V tip = { path[n - 1].x + d.x * hl6, path[n - 1].y + d.y * hl6 };
+        std::vector<Pt> head;
+        head.push_back(P(path[n - 1].x - nn.x * hh6, path[n - 1].y - nn.y * hh6));
+        head.push_back(P(tip.x - nn.x * 1.5, tip.y - nn.y * 1.5));
+        head.push_back(P(tip.x + nn.x * 1.5, tip.y + nn.y * 1.5));
+        head.push_back(P(path[n - 1].x + nn.x * hh6, path[n - 1].y + nn.y * hh6));
+        polyline(head, 3);
+        return;
+    }
     // offset lines on both sides; at a joint the inner side meets in the miter point, the outer side is bevelled when
     // the turn is sharp (car 2026-11-08: a 135 degree miter shot far out and drew a big triangle)
     std::vector<V> sideA, sideB;                         // A = +normal side, B = -normal side
@@ -218,7 +311,8 @@ void uTurn(bool left) {
     p.push_back(V{116.0 + s * 22, Y(96)}); p.push_back(V{116.0 + s * 22, Y(132)});
     arrowOutline(p);
 }
-void roundabout(double exitDeg) {
+void roundabout(double exitDeg, const std::string& others = "") {
+    if (g_is6wa && g_inst == g_draw) lineWidth(g_draw, 0x04);
     V c = { 116, Y(116) };
     std::vector<Pt> ring;
     for (int i = 0; i <= 16; ++i) { V p = atS(c, i * 22.5, 24); ring.push_back(P(p.x, p.y)); }
@@ -227,10 +321,23 @@ void roundabout(double exitDeg) {
     polyline(inl, 2);
     std::vector<Pt> inr; inr.push_back(P(116 + kHalf, Y(172))); inr.push_back(P(116 + kHalf, Y(116) + 24 * kStretch));
     polyline(inr, 2);
+    // the roundabout's other exits (CarPlay, nav.state exits=): short stubs, so the arrow's exit can be counted
+    for (size_t i = 0; i < others.size();) {
+        const double d = 180.0 - atof(others.c_str() + i);
+        V a = atS(c, d, 24), b = atS(c, d, 34);
+        std::vector<Pt> stub; stub.push_back(P(a.x, a.y)); stub.push_back(P(b.x, b.y)); polyline(stub, 2);
+        const size_t e = others.find(',', i);
+        if (e == std::string::npos) break;
+        i = e + 1;
+    }
+    if (g_is6wa && g_inst == g_draw) lineWidth(g_draw, 0x01);
     std::vector<V> ex; ex.push_back(atS(c, exitDeg, 24)); ex.push_back(atS(c, exitDeg, 44));
     arrowOutline(ex);
-}void destination() {
+}
+void destination() {
+    if (g_is6wa && g_inst == g_draw) lineWidth(g_draw, 0x04);
     std::vector<Pt> pole; pole.push_back(P(104, Y(172))); pole.push_back(P(104, Y(90))); polyline(pole, 2);
+    if (g_is6wa && g_inst == g_draw) lineWidth(g_draw, 0x01);
     std::vector<Pt> flag; flag.push_back(P(104, Y(90))); flag.push_back(P(150, Y(102))); flag.push_back(P(104, Y(116)));
     flag.push_back(P(104, Y(90)));
     polyline(flag, 3);
@@ -250,27 +357,37 @@ std::vector<Lane> parseLanes(const std::string& s) {      // "4h,1o,1o"
 // lane row in the flat strip 0x23 (283 x 40) right above the cluster's info line, where the iDrive navigation shows its
 // lanes (car 2026-11-08, frame test). One lane: filled = a lane to take, outline only = the others (grey was invisible).
 void smallArrow(double cx, double angDeg, bool uturnLeft, bool uturnRight, bool take) {
-    const double base = 35, knee = 21;
+    const double base = g_is6wa ? 118 : 35, knee = g_is6wa ? 104 : 21;
+    const double top = g_is6wa ? 97 : 14;
     const int type = take ? 3 : 2;
     std::vector<V> p; p.push_back(V{cx, base});
     if (uturnLeft || uturnRight) {
         const double s = uturnLeft ? -1 : 1;
-        p.push_back(V{cx, 14}); p.push_back(V{cx + s * 10, 14}); p.push_back(V{cx + s * 10, 20});
-    } else if (angDeg == 0) p.push_back(V{cx, 14});
-    else { V k = { cx, knee }; p.push_back(k); p.push_back(at(k, angDeg, 7)); }
-    arrowOutline(p, 3, 8, 7, type);
+        p.push_back(V{cx, top}); p.push_back(V{cx + s * 8, top}); p.push_back(V{cx + s * 8, top + 6});
+    } else if (angDeg == 0) p.push_back(V{cx, top});
+    else { V k = { cx, knee }; p.push_back(k); p.push_back(at(k, angDeg, g_is6wa ? 6 : 7)); }
+    arrowOutline(p, g_is6wa ? 2.5 : 3, g_is6wa ? 6 : 8, g_is6wa ? 5.5 : 7, type);
 }
 void drawLanes(const std::vector<Lane>& lanes) {
     static const double ang[10] = { 0, 0, -45, 45, -90, 90, -135, 135, 0, 0 };
-    const double step = 30, x0 = 141 - step * (lanes.size() - 1) / 2.0;
-    g_inst = kLanes; g_item = 0x80;
-    clearInst(kLanes); colour(kLanes, kColour); lineWidth(kLanes, kLaneLine);
+    const double step = g_is6wa ? 22 : 30, x0 = (g_is6wa ? 88.0 : 141.0) - step * (lanes.size() - 1) / 2.0;
+    g_inst = g_lanes; g_item = 0x80;
+    clearInst(g_lanes);
+    if (g_is6wa) {
+        lineColour(g_lanes, g_6waColor);
+        lineWidth(g_lanes, kLaneLine);
+        fillMode(g_lanes, 0x03);
+        colour(g_lanes, g_6waColor);
+    } else {
+        colour(g_lanes, kColour);
+        lineWidth(g_lanes, kLaneLine);
+    }
     for (size_t i = 0; i < lanes.size() && i < 9; ++i) {
         int sh = lanes[i].shape; if (sh < 0 || sh > 9) sh = 1;
         smallArrow(x0 + i * step, ang[sh], sh == 8, sh == 9, lanes[i].take);
     }
-    g_inst = kDraw;}// AA Maneuver TYPE_* -> drawing (big arrow)
-void drawManeuver(int type, bool hasAngle, long long angle) {
+    g_inst = g_draw;}// AA Maneuver TYPE_* -> drawing (big arrow)
+void drawManeuver(int type, bool hasAngle, long long angle, const std::string& exits = "") {
     switch (type) {
         case 3: case 5: turnArrow(-45); break;               // keep / slight left
         case 4: case 6: turnArrow(45); break;                // keep / slight right
@@ -286,7 +403,7 @@ void drawManeuver(int type, bool hasAngle, long long angle) {
             // counter-clockwise (right-hand traffic) roundabouts: exit angle counted counter-clockwise from the entry
             double exitDeg = hasAngle ? 180.0 - (double)angle : 0.0;
             if (type == 32 || type == 33 || type == 43 || type == 44) exitDeg = hasAngle ? (double)angle - 180.0 : 0.0;
-            roundabout(exitDeg);
+            roundabout(exitDeg, exits);
             break;
         }
         case 39: case 40: case 41: case 42: destination(); break;
@@ -294,7 +411,7 @@ void drawManeuver(int type, bool hasAngle, long long angle) {
     }
 }
 
-struct Nav { int status, type, unit, type2, speedLimit; long long angle, dist; bool hasAngle; long mtime; std::string distText, road, road2, lanes; };
+struct Nav { int status, type, unit, type2, speedLimit; long long angle, dist; bool hasAngle; long mtime; std::string distText, road, road2, lanes, exits; };
 bool readNav(Nav& n) {
     struct stat st;
     if (stat(kNav, &st) != 0) return false;
@@ -316,6 +433,7 @@ bool readNav(Nav& n) {
         else if (!strncmp(line, "type2=", 6)) n.type2 = atoi(line + 6);
         else if (!strncmp(line, "road2=", 6)) n.road2 = line + 6;
         else if (!strncmp(line, "lanes=", 6)) n.lanes = line + 6;
+        else if (!strncmp(line, "exits=", 6)) n.exits = line + 6;
     }
     fclose(f);
     return true;
@@ -328,22 +446,6 @@ bool aaRunning() {
 }
 std::string unitText(int u) {
     switch (u) { case 1: return "m"; case 2: case 3: return "km"; case 4: case 5: return "mi"; case 6: return "ft"; case 7: return "yd"; default: return ""; }
-}
-std::string fitStreet(const std::string& isoIn) {  // the field shows about 15 characters and cuts on the left
-    std::string iso = isoIn;
-    const char* longForms[] = { "stra\xDF" "e", "Stra\xDF" "e", "strasse", "Strasse" };
-    for (int i = 0; i < 4; ++i) {                    // "...straße" -> "...str."
-        size_t p = iso.find(longForms[i]);
-        if (p != std::string::npos) iso.replace(p, strlen(longForms[i]), i % 2 ? "Str." : "str.");
-    }
-    if (iso.size() <= 15) return iso;
-    if (iso.compare(0, 9, "Richtung ") == 0) iso.erase(0, 9);   // "Richtung Rhönstr." -> "Rhönstr."
-    if (iso.size() <= 15) return iso;
-    size_t cut = iso.rfind(' ', 15);                 // whole words only
-    if (cut == std::string::npos || cut < 6) cut = 14;
-    std::string r = iso.substr(0, cut);
-    while (!r.empty() && (r[r.size() - 1] == ' ' || r[r.size() - 1] == '-')) r.erase(r.size() - 1);
-    return r;
 }
 
 // ---- road shields as bitmaps ------------------------------------------------------------------------------------------
@@ -543,7 +645,7 @@ void bmpProbe(int variant, unsigned inst, bool autobahn, const std::string& numb
         case 14: put16(b, kIconW); put16(b, kIconH); b.push_back(1); b.push_back(1); b.push_back(0); b.push_back(0); break;
     }
     b.insert(b.end(), rle.begin(), rle.end());
-    visible(kArea, true); visible(inst, true);
+    visible(g_area, true); visible(inst, true);
     send(0xC05, b, variant % 2 ? 4 : 0);                // odd: control channel (tx 4), even: tx 0 like the NBT's results
 }
 // ---- bitmap throughput benchmark (2026-11-09: could a map picture reach the cluster fast enough?) --------------------
@@ -607,16 +709,16 @@ long benchSend(const char* label, unsigned inst, const std::vector<uint32_t>& px
 }
 void bench() {
     g_probe = true;
-    visible(kArea, true); visible(kIconA, true);
+    visible(g_area, true); visible(g_iconA, true);
     // 1) the known-good area 0x18 (305 x 44): small, medium and larger pictures on the control channel
-    benchSend("top line, shield", kIconA, topLine("A66", 0), 0, 8000);
-    benchSend("top line, shield + sign", kIconA, topLine("A66", 50), 0, 8000);
-    benchSend("top line, bars 32", kIconA, barsPicture(kIconW, kIconH, 32), 0, 12000);
-    benchSend("top line, bars 12", kIconA, barsPicture(kIconW, kIconH, 12), 0, 20000);
+    benchSend("top line, shield", g_iconA, topLine("A66", 0), 0, 8000);
+    benchSend("top line, shield + sign", g_iconA, topLine("A66", 50), 0, 8000);
+    benchSend("top line, bars 32", g_iconA, barsPicture(kIconW, kIconH, 32), 0, 12000);
+    benchSend("top line, bars 12", g_iconA, barsPicture(kIconW, kIconH, 12), 0, 20000);
     // 2) the same small picture on the asynchronous (packet) channel
-    benchSend("top line, shield, async", kIconA, topLine("A66", 0), 1, 4000);
+    benchSend("top line, shield, async", g_iconA, topLine("A66", 0), 1, 4000);
     usleep(500000);
-    benchSend("top line, shield again", kIconA, topLine("A66", 0), 0, 8000);
+    benchSend("top line, shield again", g_iconA, topLine("A66", 0), 0, 8000);
     // 3) does a drawing area (221 x 158) take a bitmap at all?
     const unsigned areas[2] = { 0x21, 0x1F };
     for (int a = 0; a < 2 && !g_stop; ++a) {
@@ -633,7 +735,7 @@ void bench() {
         usleep(3000000);
         clearInst(areas[a]); visible(areas[a], false);
     }
-    visible(kIconA, false); visible(kIconB, false); visible(kArea, false);
+    visible(g_iconA, false); visible(g_iconB, false); visible(g_area, false);
     printf("[bench] done\n");
 }
 // second run (car 2026-11-10): on tx 0 bitmaps above ~6 KB end with ErrorAck 0C (segmentation error) - same on the
@@ -641,7 +743,7 @@ void bench() {
 void bench2() {
     g_probe = false;
     const unsigned a = 0x21;
-    visible(kArea, true); clearInst(a); visible(a, true);
+    visible(g_area, true); clearInst(a); visible(a, true);
     benchSend("async, route only", a, mapPicture(221, 158, 0, 0), 1, 8000);
     usleep(800000);
     benchSend("async, route + roads", a, mapPicture(221, 158, 1, 0), 1, 15000);
@@ -655,7 +757,7 @@ void bench2() {
     const long long dt = nowMs() - t0;
     printf("[bench] async: %d of 3 frames in %lld ms = %.2f frames/s\n", ok, dt, dt > 0 ? ok * 1000.0 / dt : 0.0);
     usleep(2000000);
-    clearInst(a); visible(a, false); visible(kArea, false);
+    clearInst(a); visible(a, false); visible(g_area, false);
     printf("[bench] done\n");
 }
 // --mapdemo N (user request 2026-11-10: see what a map in the cluster looks like): the simple test map in the middle
@@ -666,7 +768,7 @@ void mapDemo(long seconds, unsigned a) {
     const int h = a == 0x1D || a == 0x1E ? 44 : a == 0x23 || a == 0x24 ? 40 : 158;
     if (a == 0x1F) visible(0x20, false);
     if (a == 0x21) visible(0x22, false);
-    visible(kArea, true); clearInst(a); visible(a, true);
+    visible(g_area, true); clearInst(a); visible(a, true);
     printf("[mapdemo] area %02X %dx%d\n", a, w, h);
     const long long t0 = nowMs(); int frames = 0, shift = 0;
     while (!g_stop && nowMs() - t0 < seconds * 1000LL) {
@@ -675,14 +777,53 @@ void mapDemo(long seconds, unsigned a) {
     }
     const long long dt = nowMs() - t0;
     printf("[mapdemo] %d frames in %lld ms = %.2f frames/s\n", frames, dt, dt > 0 ? frames * 1000.0 / dt : 0.0);
-    clearInst(a); visible(a, false); visible(kArea, false);
+    clearInst(a); visible(a, false); visible(g_area, false);
+}
+void applyLayout(bool is6wa) {
+    g_is6wa = is6wa;
+    if (is6wa) {
+        g_area = 0x01; g_street = 0x02; g_dist = 0x03; g_unit = 0x04;
+        g_draw = 0x07; g_other = 0x08; g_lanes = 0x09; g_lanesAlt = 0x0a;
+        g_iconA = 0; g_iconB = 0; g_bar = 0x16;
+    } else {
+        g_area = 0x17; g_street = 0x1a; g_dist = 0x1b; g_unit = 0x1c;
+        g_draw = 0x1f; g_other = 0x20; g_lanes = 0x23; g_lanesAlt = 0x24;
+        g_iconA = 0x18; g_iconB = 0x19; g_bar = 0x35;
+    }
+    g_inst = g_draw;
+}
+void detectClusterLayout() {
+    char forced[16] = "";
+    const char* env = getenv("NBT_CLUSTER_LAYOUT");
+    if (env && env[0]) snprintf(forced, sizeof(forced), "%s", env);
+    else if (FILE* f = fopen(kLayoutFile, "r")) {
+        if (fgets(forced, sizeof(forced), f)) forced[strcspn(forced, " \t\r\n")] = 0;
+        fclose(f);
+    }
+    if (!strcasecmp(forced, "6wa")) { applyLayout(true); printf("[cluster] layout=6WA (forced)\n"); return; }
+    if (!strcasecmp(forced, "6wb")) { applyLayout(false); printf("[cluster] layout=6WB (forced)\n"); return; }
+    g_probe6wb = 0; g_probe6wa = 0;
+    std::vector<uint8_t> b;
+    put16(b, 0x17); b.push_back(1); send(0xC04, b);
+    b.clear(); put16(b, 0x01); b.push_back(1); send(0xC04, b);
+    for (int i = 0; i < 30 && !g_stop && !g_probe6wb && !g_probe6wa; ++i) usleep(50000);
+    if (!g_probe6wb && g_probe6wa) {
+        usleep(200000);
+        applyLayout(true);
+        printf("[cluster] layout=6WA (auto-detected: 0x01=231x160, draw=0x07, street=0x02, bar=0x16, color=0x%02X)\n", g_6waColor);
+    } else {
+        applyLayout(false);
+        printf("[cluster] layout=6WB (auto-detected: probe6wb=%d probe6wa=%d)\n", g_probe6wb, g_probe6wa);
+    }
 }
 }
 
 int main(int argc, char** argv) {
     long seconds = 0;
-    bool demo = false, frames = false, doBench = false, doBench2 = false, doMapDemo = false; unsigned mapInst = 0x21;
+    bool demo = false, frames = false, doBench = false, doBench2 = false, doMapDemo = false, probe6wa = false; unsigned mapInst = 0x21;
     int bmpVariant = -1; unsigned bmpInst = 0x18; std::string bmpRoad = "A66";
+    std::string textTest;
+    loadTextConfig();
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atol(argv[++i]);
         else if (!strcmp(argv[i], "--frames")) frames = true;   // test frames in the drawing areas 0x1D, 0x21, 0x23
@@ -691,17 +832,77 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--mapdemo")) doMapDemo = true;   // with --seconds
         else if (!strcmp(argv[i], "--mapinst") && i + 1 < argc) mapInst = (unsigned)strtoul(argv[++i], 0, 16);   // bitmap throughput test (car parked, no route)
         else if (!strcmp(argv[i], "--demo")) demo = true;   // fixed test data instead of the phone (with --seconds)
+        else if (!strcmp(argv[i], "--probe6wa")) probe6wa = true;   // probe 6WA drawing planes (0x05/0x07/0x09) + UTF-16BE text
+        else if (!strcmp(argv[i], "--text-test") && i + 1 < argc) textTest = argv[++i];
         else if (!strcmp(argv[i], "--bmp") && i + 3 < argc) {   // --bmp VARIANT INST(hex) ROAD   e.g. --bmp 1 18 A66
             bmpVariant = atoi(argv[++i]); bmpInst = (unsigned)strtoul(argv[++i], 0, 16); bmpRoad = argv[++i];
         }
-        else { fprintf(stderr, "usage: %s [--seconds N] | --bmp VARIANT INST ROAD\n", argv[0]); return 2; }
+        else { fprintf(stderr, "usage: %s [--seconds N] | --text-test TEXT | --bmp VARIANT INST ROAD\n", argv[0]); return 2; }
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
     if (!g_most.setTap(&onMsg, NULL) || !g_most.start("NBTPROJ_CLUSTER")) return 3;
     for (int w = 0; w < 50 && g_most.state() != nbt::most::kUp && !g_stop; ++w) usleep(100000);
     if (g_most.state() != nbt::most::kUp) { printf("[cluster] MOST link not up\n"); return 3; }
-    printf("[cluster] v2 up, own device 0x%04X\n", g_most.deviceId());
+    printf("[cluster] v2 up, own device 0x%04X, cjk=%s cols=%d\n", g_most.deviceId(), cluster_text::cjkModeName(g_cjkMode), g_streetCols);
+    if (bmpVariant < 0) detectClusterLayout();
+    if (!textTest.empty()) {
+        // Probe CJK text encodings on HUDTerminal street textarea so the working mode can be confirmed on the car in one pass.
+        static const cluster_text::CjkMode kModes[4] = {
+            cluster_text::kUtf16Zero, cluster_text::kUtf8Two, cluster_text::kUtf16Two, cluster_text::kUtf16LeZero
+        };
+        const std::string fitted = cluster_text::fitStreet(textTest, g_streetCols);
+        visible(g_area, true); visible(g_street, true); visible(g_dist, true); visible(g_unit, true);
+        for (int m = 0; m < 4 && !g_stop; ++m) {
+            const std::vector<uint8_t> pl = cluster_text::encodeHudText(g_street, fitted, kModes[m]);
+            char num[8]; snprintf(num, sizeof(num), "%d", m + 1);
+            printf("[text-test] %d/4 mode=%s text='%s' (%u bytes)\n", m + 1, cluster_text::cjkModeName(kModes[m]), fitted.c_str(), (unsigned)pl.size());
+            text(g_dist, num, cluster_text::kIsoOnly);
+            text(g_unit, "m", cluster_text::kIsoOnly);
+            send(0x210, pl);
+            for (int t = 0; t < 40 && !g_stop; ++t) usleep(100000);
+        }
+        text(g_street, "", cluster_text::kIsoOnly); text(g_dist, "", cluster_text::kIsoOnly); text(g_unit, "", cluster_text::kIsoOnly);
+        visible(g_area, false);
+        printf("[text-test] done\n"); fflush(stdout); _exit(0);
+    }
+    if (probe6wa) {
+        g_probe = true;
+        applyLayout(true);
+        visible(0x01, true);
+        visible(0x02, true); visible(0x03, true); visible(0x04, true);
+        text(0x02, "测试 5/7/9");
+        text(0x03, "300");
+        text(0x04, "m");
+        bar(160); visible(0x16, true);
+        g_is6wa = false; // raw coordinates without polyline() remapping
+        // 3 columns x 2 rows: Col 0 = 0x05, Col 1 = 0x07, Col 2 = 0x09; Top row = type 3 (filled), Bottom row = type 2 (outline)
+        const unsigned planes[3] = { 0x05, 0x07, 0x09 };
+        for (int p = 0; p < 3 && !g_stop; ++p) {
+            unsigned inst = planes[p];
+            g_inst = inst; g_item = 0x80;
+            clearInst(inst);
+            lineWidth(inst, 0x04);
+            colour(inst, 0x01);
+            int x0 = 15 + p * 36;
+            std::vector<Pt> topBox;
+            topBox.push_back(P(x0, 22)); topBox.push_back(P(x0 + 26, 22));
+            topBox.push_back(P(x0 + 26, 48)); topBox.push_back(P(x0, 48));
+            polyline(topBox, 3);
+            std::vector<Pt> botBox;
+            botBox.push_back(P(x0, 58)); botBox.push_back(P(x0 + 26, 58));
+            botBox.push_back(P(x0 + 26, 84)); botBox.push_back(P(x0, 84));
+            botBox.push_back(P(x0, 58));
+            polyline(botBox, 2);
+            visible(inst, true);
+            printf("[probe6wa] plane %02X drawn at x=%d..%d (top=type3, bot=type2)\n", inst, x0, x0 + 26);
+        }
+        printf("[probe6wa] holding %ld s\n", seconds ? seconds : 25);
+        for (long i = 0; i < (seconds ? seconds : 25) * 10 && !g_stop; ++i) usleep(100000);
+        for (int p = 0; p < 3; ++p) { clearInst(planes[p]); visible(planes[p], false); }
+        visible(0x16, false); visible(0x01, false);
+        printf("[probe6wa] done\n"); fflush(stdout); _exit(0);
+    }
     if (doBench) { bench(); fflush(stdout); _exit(0); }
     if (doBench2) { bench2(); fflush(stdout); _exit(0); }
     if (doMapDemo) { mapDemo(seconds ? seconds : 40, mapInst); fflush(stdout); _exit(0); }
@@ -709,7 +910,7 @@ int main(int argc, char** argv) {
         // frame around each area (sizes from ImageGetSize) + a mark: 0x21 an X, 0x23 a middle line, 0x1D nothing inside
         g_probe = true;
         struct F { unsigned inst, w, h; int mark; } fs[3] = { { 0x21, 221, 158, 1 }, { 0x23, 283, 40, 2 }, { 0x1D, 145, 44, 0 } };
-        visible(kArea, true);
+        visible(g_area, true);
         for (int i = 0; i < 3; ++i) {
             const F& f = fs[i];
             g_inst = f.inst; g_item = 0x80;
@@ -731,7 +932,7 @@ int main(int argc, char** argv) {
         printf("[frames] drawn, holding %ld s\n", seconds ? seconds : 60);
         for (long i = 0; i < (seconds ? seconds : 60) * 10 && !g_stop; ++i) usleep(100000);
         for (int i = 0; i < 3; ++i) { clearInst(fs[i].inst); visible(fs[i].inst, false); }
-        visible(kArea, false);
+        visible(g_area, false);
         printf("[frames] done\n"); fflush(stdout); _exit(0);
     }
     if (bmpVariant >= 0) {
@@ -744,9 +945,10 @@ int main(int argc, char** argv) {
 
     const long long t0 = nowMs();
     bool shown = false, barShown = false;
-    int drawn = -1000; long long drawnAngle = -999; std::string drawnLanes;
+    int drawn = -1000; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
     std::string shownStreet = "\x01", shownDist = "\x01", shownUnit = "\x01", shownShield;
-    int lastBar = -1; unsigned lastBmw = 0;
+    int lastBar = -1; unsigned lastBmw = 0, tick = 0;
+    bool clusterOn = true;
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
         const long long t = nowMs();
         Nav n;
@@ -762,34 +964,51 @@ int main(int argc, char** argv) {
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
-        const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || aaRunning());
+        if (demo) clusterOn = true;
+        else if (tick % 5 == 0) clusterOn = access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster.off", F_OK) != 0;
+        ++tick;
+        const bool want = clusterOn && !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || aaRunning());
+        if (g_reinitAt && t >= g_reinitAt) {
+            g_reinitAt = 0;
+            if (shown) { printf("[cluster] redraw after HUDTerminal init\n"); shown = false; }
+        }
         if (want && !shown) {
-            printf("[cluster] show (AA navigation active)\n");
-            visible(kOther, false); clearInst(kDraw);
-            visible(kLanesAlt, false); clearInst(kLanes);
-            visible(kArea, true); visible(kDraw, true); visible(kLanes, true);
-            visible(kStreet, true); visible(kDist, true); visible(kUnit, true);
-            shown = true; drawn = -1000; lastBar = -1; barShown = false; drawnLanes = "\x01";
+            printf("[cluster] show (phone navigation active, %s)\n", g_is6wa ? "6WA" : "6WB");
+            visible(g_other, false); clearInst(g_draw);
+            visible(g_lanesAlt, false); clearInst(g_lanes);
+            if (g_is6wa) { visible(0x05, false); visible(0x06, false); }
+            visible(g_area, true); visible(g_draw, true); visible(g_lanes, true);
+            visible(g_street, true); visible(g_dist, true); visible(g_unit, true);
+            shown = true; drawn = -1000; lastBar = -1; barShown = false; drawnExits = "\x01"; drawnLanes = "\x01";
             shownStreet = shownDist = shownUnit = "\x01"; shownShield.clear();
         }
         if (want && shown) {
             const int big = n.type;                       // the current step, always (bar = its distance)
             const long long ang = n.hasAngle ? n.angle : -999;
-            if (big != drawn || ang != drawnAngle || n.lanes != drawnLanes) {
+            if (big != drawn || ang != drawnAngle || n.lanes != drawnLanes || n.exits != drawnExits) {
                 printf("[cluster] big arrow: type %d (%lld m), next: type %d '%s'\n", big, n.dist, n.type2, n.road2.c_str());
-                clearInst(kDraw); g_item = 0x80;
-                colour(kDraw, kColour); lineWidth(kDraw, kLine);
+                g_inst = g_draw;
+                clearInst(g_draw); g_item = 0x80;
+                if (g_is6wa) {
+                    lineColour(g_draw, g_6waColor);
+                    lineWidth(g_draw, 0x01);
+                    fillMode(g_draw, 0x03);
+                    colour(g_draw, g_6waColor);
+                } else {
+                    colour(g_draw, kColour);
+                    lineWidth(g_draw, kLine);
+                }
                 std::vector<Lane> lanes = parseLanes(n.lanes);
                 g_dy = 0;                                 // lanes have their own strip now
-                drawManeuver(big, n.hasAngle, n.angle);
+                drawManeuver(big, n.hasAngle, n.angle, n.exits);
+                if (g_is6wa) { switchVis(g_other, g_draw); visible(g_draw, true); }
                 if (n.lanes != drawnLanes) {
                     if (!lanes.empty()) { printf("[cluster] lanes %s\n", n.lanes.c_str()); drawLanes(lanes); }
-                    else clearInst(kLanes);
+                    else clearInst(g_lanes);
                 }
-                drawn = big; drawnAngle = ang; drawnLanes = n.lanes;
+                drawn = big; drawnAngle = ang; drawnLanes = n.lanes; drawnExits = n.exits;
             }
             // top line: street and distance of the current step (user 2026-11-08: the following step later)
-            std::string street = fitStreet(toIso(n.road));
             std::string dist = n.distText;
             // the cluster's big distance font has no comma (car 2026-11-10: "5,4" showed as "5 4"), the point works
             for (size_t i = 0; i < dist.size(); ++i) if (dist[i] == ',') dist[i] = '.';
@@ -800,40 +1019,42 @@ int main(int argc, char** argv) {
             if (sh.empty()) sh = roadShield(n.road2);
             // speed limit: Android Auto sends none; only the demo has one so far (sign drawn into the same picture)
             char key[32]; snprintf(key, sizeof(key), "%s|%d", sh.c_str(), n.speedLimit);
-            if (key != shownShield) {
+            if (g_iconA && key != shownShield) {
                 if (!sh.empty() || n.speedLimit > 0) {
                     std::vector<uint8_t> rle = rle32(topLine(sh, n.speedLimit));
                     printf("[cluster] top-line picture %s (%u bytes)\n", key, (unsigned)rle.size());
-                    addBitmap(kIconA, rle); addBitmap(kIconB, rle);
-                    visible(kIconA, true); visible(kIconB, true);
-                } else { visible(kIconA, false); visible(kIconB, false); }
+                    addBitmap(g_iconA, rle); addBitmap(g_iconB, rle);
+                    visible(g_iconA, true); visible(g_iconB, true);
+                } else { visible(g_iconA, false); visible(g_iconB, false); }
                 shownShield = key;
             }
-            if (!sh.empty()) street = fitStreet(toIso(withoutShield(n.road, sh)));
-            if (street != shownStreet) { text(kStreet, street); shownStreet = street; }
-            if (dist != shownDist) { text(kDist, dist); shownDist = dist; }
-            if (unit != shownUnit) { text(kUnit, unit); shownUnit = unit; }
+            std::string street = cluster_text::fitStreet(sh.empty() ? n.road : withoutShield(n.road, sh), g_streetCols);
+            if (street != shownStreet) { text(g_street, street); shownStreet = street; }
+            if (dist != shownDist) { text(g_dist, dist, cluster_text::kIsoOnly); shownDist = dist; }
+            if (unit != shownUnit) { text(g_unit, unit, cluster_text::kIsoOnly); shownUnit = unit; }
             // distance bar only from 1 km on (user 2026-11-10), empty at the maneuver
             if (n.dist >= 0 && n.dist < kNear) {
                 const int v = (int)(n.dist * 255 / kNear);
-                if (lastBar < 0 || abs(v - lastBar) >= 4) { bar(v); lastBar = v; }
-                if (!barShown) { visible(kBar, true); barShown = true; }
-            } else if (barShown) { visible(kBar, false); barShown = false; lastBar = -1; }
+                if (lastBar < 0 || abs(v - lastBar) >= 2) { bar(v); lastBar = v; }
+                if (!barShown) { visible(g_bar, true); barShown = true; }
+            } else if (barShown) { visible(g_bar, false); barShown = false; lastBar = -1; }
         }
         if (!want && shown) {
             if (!bmw) {
                 printf("[cluster] hide\n");
-                clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, "");
-                visible(kIconA, false); visible(kIconB, false); clearInst(kLanes); visible(kLanes, false);
-                visible(kBar, false); visible(kArea, false);
+                clearInst(g_draw); text(g_street, ""); text(g_dist, ""); text(g_unit, "");
+                if (g_iconA) { visible(g_iconA, false); visible(g_iconB, false); }
+                clearInst(g_lanes); visible(g_lanes, false);
+                visible(g_bar, false); visible(g_area, false);
             } else printf("[cluster] handing the cluster to the iDrive navigation\n");
             shown = false;
         }
-        usleep(250000);
+        usleep(50000);
     }
     if (shown && !(nowMs() < g_bmwUntil)) {
-        clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, ""); visible(kIconA, false); visible(kIconB, false);
-        clearInst(kLanes); visible(kLanes, false); visible(kBar, false); visible(kArea, false);
+        clearInst(g_draw); text(g_street, ""); text(g_dist, ""); text(g_unit, "");
+        if (g_iconA) { visible(g_iconA, false); visible(g_iconB, false); }
+        clearInst(g_lanes); visible(g_lanes, false); visible(g_bar, false); visible(g_area, false);
         usleep(300000);
     }
     printf("[cluster] end\n");
