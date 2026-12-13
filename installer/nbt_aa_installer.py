@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """NBT Android Auto installer.
 
-Writes the Android Auto package (service + iDrive "CarPlay / Android Auto" entry under ConnectedDrive) to a BMW NBT head unit over
+Writes the Android Auto package (service + iDrive "CarPlay / Android Auto" entry under Multimedia) to a BMW NBT head unit over
 SSH. The user only enters the head unit's IP address and the root password (and, if the search does not find it, the
 address of the car's gateway); nothing is stored on the computer.
 
@@ -249,9 +249,9 @@ T = {
         'zh': '确定要从 NBT 主机卸载 CarPlay / Android Auto 吗？',
     },
     'done_install': {
-        'de': 'Fertig. Jetzt das iDrive neu starten (Ein/Aus-Knopf ca. 30 s halten). Danach: ConnectedDrive -> CarPlay / Android Auto.',
-        'en': 'Done. Now restart iDrive (hold the power button for about 30 s). Then: ConnectedDrive -> CarPlay / Android Auto.',
-        'zh': '安装完成。请长按音量旋钮约 30 秒重启 iDrive，重启后在“互联驾驶 -> CarPlay / Android Auto”中打开。',
+        'de': 'Fertig. Jetzt das iDrive neu starten (Ein/Aus-Knopf ca. 30 s halten). Danach: Multimedia -> CarPlay / Android Auto.',
+        'en': 'Done. Now restart iDrive (hold the power button for about 30 s). Then: Multimedia -> CarPlay / Android Auto.',
+        'zh': '安装完成。请长按音量旋钮约 30 秒重启 iDrive，重启后在“多媒体 -> CarPlay / Android Auto”中打开。',
     },
     'done_uninstall': {
         'de': 'Entfernt. Nach dem naechsten iDrive-Neustart ist der Menuepunkt weg.',

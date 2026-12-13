@@ -2382,7 +2382,10 @@ void tuiKeysIfNeeded(nbt::most::Client& most) {
     } else if (g_backOutHeld && nowMs() - g_backOutDownMs >= (long long)g_backLongMs) {
         g_backOutHeld = false;
         pthread_mutex_unlock(&g_backMx);
-        if (FILE* s = fopen("/fs/ram3/nbt-aa-show", "w")) fclose(s);
+        if (FILE* s = fopen("/fs/ram3/nbt-aa-show", "w")) {
+            fputs("back", s);
+            fclose(s);
+        }
         printf("[Knob] BACK held %u ms: Android Auto to the front (show request)\n", g_backLongMs);
     } else pthread_mutex_unlock(&g_backMx);
     if (unlink("/fs/ram3/nbt-aa-rekey") == 0) {
@@ -2485,7 +2488,8 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
             return;
         }
         const bool hidden = access("/fs/ram3/nbt-aa-hidden", F_OK) == 0;
-        const bool mayShow = ev.down && !ev.cancel && hidden && sessionRunning() &&
+        // "Hold BACK to show": works with or without an active phone session (without one it shows the status page)
+        const bool mayShow = ev.down && !ev.cancel && hidden &&
                              access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/hold-back-off", F_OK) != 0;
         pthread_mutex_lock(&g_backMx);
         if (mayShow) { g_backOutHeld = true; g_backOutDownMs = nowMs(); }

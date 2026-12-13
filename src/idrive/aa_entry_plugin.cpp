@@ -1,37 +1,41 @@
-// libNbtAndroidAuto.so - the "CarPlay / Android Auto" entry under ConnectedDrive (HMI plugin, in the installed package;
-// under Multimedia until 2026-12-04, see the parking assistant below).
+// libNbtAndroidAuto.so - the "CarPlay / Android Auto" entry under Multimedia (HMI plugin, in the installed package).
 //
 // The picture is not drawn by this page: nbt_decoder shows the car's video window in front of the HMI. This plugin
-//   - the main page is the hold state 13 (user 2026-12-04: the entry and start at boot open it directly; the menu page
-//     10 and the status page 14 are gone, see "the pages" below), iDrive's TerminalUI page type, always in full screen
-//     (user 2026-12-04: one look for every status), the picture flag cleared (/fs/ram3/nbt-aa-hidden removed): the
-//     picture while a session runs, else the connection status (from /fs/ram3/nbt-aa-state, written by native_service
-//     at least every 2 s) and "Press OPTION for ... Settings" under it. Its focus creates /fs/ram3/nbt-aa-request
-//     (native_service waits for it while "Connect automatically" is off: gate-on in the package).
+//   - the main page is the hold state 13, iDrive's TerminalUI page type, always in full screen, the picture flag
+//     cleared (/fs/ram3/nbt-aa-hidden removed): the picture while a session runs, else the connection status (from
+//     /fs/ram3/nbt-aa-state, written by native_service at least every 2 s) and "Press OPTION for ... Settings" under
+//     it. Its focus creates /fs/ram3/nbt-aa-request (native_service waits for it while "Connect automatically" is off:
+//     gate-on in the package).
 //   - OPTION there: iDrive's option panel with Settings (40), Advanced (42) and "Reset values" (44) behind it
-//   - brings Android Auto / CarPlay to the front: iDrive is moved to the inert hold state 13, where controller turns /
-//     pushes / tilts do nothing in iDrive (nbt_knob forwards them to the phone). Same idea as the NBT-AAD reference
-//     rhmiapp state 13 and iDrive's own ST_CarPlay state.
-//   - 13 in full screen (2026-11-28): iDrive gives it the controller, so tilts and BACK stay on it (no more re-holds
-//     after BACK / tilts, no more nbt_knob guards)
+//   - brings Android Auto / CarPlay to the front via actionEvent 785 (combinedAction 727 -> hold state 13), where
+//     controller turns / pushes / tilts do nothing in iDrive (nbt_knob forwards them to the phone).
+//   - 13 in full screen: iDrive gives it the controller, so tilts and BACK stay on it.
 //   - MENU / MEDIA / NAV / COM / MAP / OPTION leave the page the iDrive way: the picture hides, the session keeps running
-//     in the background; the entry brings it back at once.
+//     in the background; the entry or a long BACK brings it back at once.
+//   - top-right iDrive StatusBar: registers a clean-room 40x51 CarPlay icon via raImageModel 937 and calls
+//     CHmiStatusBarService::setEntertainmentSource("CarPlay", &handle, true) while CarPlay is active on our audio source.
 //   - "Reboot" (Advanced; page 33 asks, Yes leads to the inert page 34, No back to 42): reboots the head unit with nbt_reset
 //     (UDS 11 01 through the gateway).
-// Hold states 13..20 are nested (see "hold states" below). Loop guard: at most 10 hold events per minute.
+// Loop guard: at most 10 hold events per minute.
 // ABI as in experiments/png-pipeline/dynamic_image_plugin.cpp (vehicle-tested PluginApp ctor, addHandler(state,1,...) focus events, post()).
 // Checked in this car's libraries: PluginApp::triggerEvent(unsigned), updateModel(unsigned, TextID const&),
-// TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
+// updateModel(unsigned, Image const&), TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so).
 #include "nbt_image_abi.hpp"
+#include "carplay_status_icon.h"
 #include <fcntl.h>
+#include <errno.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <sys/procfs.h>
+#include <devctl.h>
 #include <spawn.h>
 #include <signal.h>
+#include <setjmp.h>
 #include <pthread.h>
 #include <new>
 extern char** environ;
@@ -59,6 +63,7 @@ public:
     void post(Runnable*,unsigned);
     void triggerEvent(unsigned);
     void updateModel(unsigned,const TextID&);
+    void updateModel(unsigned,const Image&);   // _ZN3bmw9PluginApp11updateModelEjRKNS_5ImageE (raImageModel)
     void updateModel(unsigned,int);   // _ZN3bmw9PluginApp11updateModelEji (in this car's libAppFramework.A.so)
     void addHandler(unsigned,unsigned,const ActionDelegate&);
     // _ZN3bmw9PluginApp10addHandlerEjRKNS_8DelegateIbRKNS_6ParcelEvvvEE: an raAction's handler (the command map that
@@ -97,12 +102,9 @@ const char* const kLeave="/fs/ram3/nbt-aa-leave";
 // false -> changeToNormalView). Set on every focus of state 13. Its raAction (726) is what the state sends for the
 // controller events it takes (onViewEvent / mapKeyCodeToA4AParam): only counted and logged for now.
 const unsigned kTuiFullscreenProperty=13, kTuiAction=726;
-// Start at boot (car 2026-11-28): with the TerminalUI hold state in the app, iDrive ignores every focus event of ours
-// until one of our pages has been opened (boot: 8..10 events to 13 and to the status page 14, none taken; with the hold
-// state a plain hmiState again, taken at once). An actionEvent on a combinedAction is performed (HmiMain3D
-// CActionEvent::perform: only a plain hmiAction is refused), so until a page of ours has had the focus, hold() sends
-// actionEvent 785: combinedAction 727 = raAction 728 (logged) + hmiAction 729 to the hold state 13, as if the driver had
-// chosen the entry (to page 10 until 2026-12-04, which then held from there).
+// Bringing the page up: hold() always sends actionEvent 785, which performs combinedAction 727 = raAction 728
+// (logged) + hmiAction 729 to the hold state 13, as if the driver had chosen the entry. HmiMain3D's
+// CActionEvent::perform refuses only a plain hmiAction and has no use counter.
 const unsigned kEvOpenApp=785, kOpenAppAction=728;
 // In full screen the state also keeps MENU and BACK from iDrive (car 2026-11-28; OPTION, COM, MEDIA, NAV, MAP still
 // reach it). On MENU and a long BACK (a short one goes to the phone), nbt_knob writes kTuiKey; KeyWatch (every 100 ms
@@ -110,7 +112,8 @@ const unsigned kEvOpenApp=785, kOpenAppAction=728;
 // again) and answers with kRekey, on which nbt_knob sends that key to iDrive once more.
 const char* const kTuiKey="/fs/ram3/nbt-aa-tuikey";
 const char* const kRekey="/fs/ram3/nbt-aa-rekey";
-const unsigned kHoldState=13, kEvHold=52, kFocus=1, kVisible=11;
+const unsigned kHoldState=13, kFocus=1, kVisible=11;
+const unsigned kStatusIconModel=937;   // <raImageModel id="937"/> for top-right CarPlay statusbar icon
 // The status line of the hold state 13, model 761 (user 2026-12-04: iDrive covers the start of the line in full
 // screen): the status texts with leading spaces, ids kHoldPadFirst.. in the order of kHoldPadOf
 // (make_aa_entry_resources.py, HOLD_STATUS). Under it, on two lines, where the settings are (user 2026-12-04): model
@@ -212,12 +215,6 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {923,924,kFlagCompact,true},{926,927,kFlagClusterOff,false}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 const unsigned kListenAction=703, kListenModel=791, kResetYes=731, kResetNo=732, kRebootNo=734;
-const unsigned kEvHoldAlt=54;                        // focus event to hold state 13 (fallback when 52 is ignored)
-// The real reason iDrive "ignored" 52 / 54 (car 2026-11-18, HmiMain3D CFocusEvent::perform @0x88fd70b): every focus
-// event object counts its performs and refuses from the 12th on ("FocusEvent counter > 10"; never reset, only apps with
-// the RHMI permission rhmi.unlimitedfocusevents are exempt). So the XML has a pool of 500 focus events (200..699, all
-// to hold state 13); hold() uses each 10 times, then the next, and moves on at once after an ignored one.
-const unsigned kEvPoolFirst=200, kEvPoolCount=500, kEvPoolUses=10;   // 500 (user 2026-11-18: long drives), was 100
 // text ids in NbtAndroidAuto_ALL_Texts.zip (make_aa_entry_resources.py)
 enum { kTxtConnectUsb=2, kTxtNoPhone=3, kTxtStarting=4, kTxtRunning=5, kTxtReplug=6, kTxtUnsupported=7,
        kTxtServiceDown=8, kTxtSeveral=9, kTxt169=11, kTxtWide=12, kTxt169On=16, kTxtWideOn=17,
@@ -382,7 +379,6 @@ void cdsLog(const char* name,const char* file,const bmw::BasicString<unsigned sh
 }
 bool g_pdcFromAa=false;       // the parking assistant / reverse came up over the Android Auto picture
 volatile bool g_pdcBack=false; // the parking assistant / reverse went off over Android Auto (TargetPoll: see above)
-long long g_pdcReturnUntil=0;  // after the parking assistant's off: iDrive's return expected until then (logged)
 bool g_pdcActive=false;       // parking assistant or reverse gear active: never hold, picture hidden
 bool g_pdcBit=false, g_revBit=false;
 long long g_pdcOffMs=-100000; // when it last went off over Android Auto
@@ -626,11 +622,12 @@ public:
     }
 };
 CdsSubscribe g_cds;
-// HMI thread, every 250 ms once started: titles and texts by the phone, show requests
+// HMI thread, every 250 ms once started: titles and texts by the phone, show requests, PDC recovery, statusbar sync
 class TargetPoll : public bmw::Runnable {
 public:
     bmw::PluginApp* app; Entry* e; bool active;
-    TargetPoll():app(0),e(0),active(false) {}
+    int pdcStep; long long pdcAtMs;   // Multimedia PDC return: 1 wait native, 2 MENU sent, 3 hold retry
+    TargetPoll():app(0),e(0),active(false),pdcStep(0),pdcAtMs(0) {}
     void start() { if(!active&&app){active=true;app->post(this,0);} }
     void run();
 };
@@ -642,7 +639,7 @@ public:
     bool stopping, polling, running;
     unsigned focusMask, visibleMask, menuMask;   // menuMask: our menu pages with the focus (1 menu, 2 settings, 4 advanced, 8 reset)
     unsigned shownText, shownListenText, shownTitle, shownNavText; int shownBox[kBoxCount], shownListen, shownListenEnabled;
-    long window; unsigned holds, ignoredHolds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
+    long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
     Checker checker;
     Verifier verifier;
     BackTo back, backAdvanced;   // to page 40 (after Reset), to page 42 (after Reboot: No)
@@ -651,7 +648,7 @@ public:
     HoldSlot slots[kHoldCount];
     Entry():back(2,"back to the settings page (BACK), there"),
             backAdvanced(4,"back to the advanced page (BACK), there"),app(0),stopping(false),polling(false),running(false),focusMask(0),visibleMask(0),menuMask(0),
-            shownText(0),shownListenText(0),shownTitle(0),shownNavText(0),shownListen(-1),shownListenEnabled(-1),window(0),holds(0),ignoredHolds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),showUntilMs(0),showRetryAtMs(0),evIdx(kEvPoolCount-1),evUses(kEvPoolUses),evIgnoredSeen(0),opened(false) {
+            shownText(0),shownListenText(0),shownTitle(0),shownNavText(0),shownListen(-1),shownListenEnabled(-1),window(0),holds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
         checker.e=this; verifier.e=this; target.e=this; keyWatch.e=this; back.e=this; backAdvanced.e=this;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
         for(int i=0;i<kBoxCount;++i){shownBox[i]=-1;boxSlots[i].e=this;boxSlots[i].i=i;}
@@ -665,9 +662,6 @@ public:
     // counted=false: a show request and its one follow-up (NAV key, parking assistant, AUX): one per driver action, so
     // they do not use up the loop guard (car 2026-11-18: a few NAV presses -> "refused by loop guard" for a minute)
     void hold(const char* why,bool counted=true) {
-        // review 2026-11-09: on every entry with Android Auto running the checker (+30 ms) and the status poll (+50 ms)
-        // each sent the event, 50 ms apart and in the middle of iDrive's page transition; in the log of 2026-11-09 the
-        // first ignored event was exactly such a pair. One event per second at most.
         if(g_pdcActive){plog("hold skipped: parking assistant on");touch(kHidden);return;}
         const long long tm=now_ms();
         if(tm-lastHoldMs<1000){plog("hold skipped (one was just sent)");return;}
@@ -675,23 +669,10 @@ public:
         long t=now_s();
         if(t-window>=60){window=t;holds=0;}
         if(counted&&++holds>10){plog("hold refused by loop guard (10/min)");touch(kHidden);return;}
-        // car 2026-11-09: iDrive sometimes ignores 52 for the rest of the drive (entry page shown, picture hidden): after
-        // an ignored attempt the next one uses 54 (to hold state 13), then 52 again, ...
-        if(!opened){   // no page of ours had the focus since the HMI start: open the app first (kEvOpenApp)
-            plog(why,(int)holds);
-            plog("  app not opened yet since the HMI start: action event",(int)kEvOpenApp);
-            app->triggerEvent(kEvOpenApp);
-            verify();
-            return;
-        }
-        if(ignoredHolds!=evIgnoredSeen){evIgnoredSeen=ignoredHolds;evUses=kEvPoolUses;}   // ignored: next event
-        if(evUses>=kEvPoolUses){evIdx=(evIdx+1)%kEvPoolCount;evUses=0;}
-        ++evUses;
-        const unsigned ev=kEvPoolFirst+evIdx;
         plog(why,(int)holds);
-        plog("  focus event",(int)ev);
+        plog("  action event",(int)kEvOpenApp);
         plog("  ms since the last focus change",(int)(tm-lastFocusMs>100000?100000:tm-lastFocusMs));
-        app->triggerEvent(ev);
+        app->triggerEvent(kEvOpenApp);
         verify();
     }
     // "Listen to audio": the main source is Android Auto's / CarPlay's (nbt_knob's files)
@@ -754,7 +735,6 @@ public:
         e->lastFocusMs=now_ms();
         e->target.start();
         plog(what,focused);
-        if(focused)e->opened=true;
         if(focused&&!e->stopping){
             e->showModels(true);
             e->startPolling(50);
@@ -829,13 +809,8 @@ public:
         return true;
     }
     long long showUntilMs;   // a show request was handled: until then, a lost focus is taken back once (Checker)
-    // car 2026-11-18: iDrive ignores every second focus event (after one that took, the next is ignored; after an ignored
-    // one, the other event number takes). A show request's event is checked ~1.1 s later (TargetPoll) and, not taken,
-    // sent again at once with the other number instead of hiding after the Verifier's 5 s. Once: the retry itself gets
-    // no retry (car 2026-11-18: retrying the retry sent an event every 1.26 s for as long as iDrive ignored them all).
-    long long showRetryAtMs;
-    unsigned evIdx,evUses,evIgnoredSeen;   // focus event pool (kEvPoolFirst..): current event, its uses, ignoredHolds seen
-    bool opened;                           // one of our pages had the focus since the HMI start (kEvOpenApp)
+    long long showRetryAtMs; // one retry after 1.1 s if actionEvent 785 was not taken
+    bool showAnyway;         // true for long BACK without a phone session (shows status page)
     void showHold(const char* why,bool retry=true) {
         const long long before=lastHoldMs;
         hold(why,false);
@@ -849,7 +824,6 @@ public:
         plog(focused?"hold focus 1, level":"hold focus 0, level",(int)s->idx);
         e->target.start();
         if(focused){
-            e->opened=true;
             // back on CarPlay / Android Auto during a call (user 2026-12-01: the driver's own way back, the menu entry or a
             // long BACK, after an iDrive key had ended it for this call, or a call that began in iDrive): iDrive's call
             // screens are sent back again from now on, as for a call that began over CarPlay / Android Auto
@@ -857,7 +831,7 @@ public:
                 g_callStartMs=now_ms();g_callOverAa=true;
                 plog("call: CarPlay / Android Auto on screen again: iDrive's call screens are sent back again",0);
             }
-            unlink(kLeave);touch(kRequest);e->ignoredHolds=0;   // the phone for us now (gate-on: it waits for this)
+            unlink(kLeave);touch(kRequest);   // the phone for us now (gate-on: it waits for this)
             if(readStatus(&e->running)==kTxtServiceDown)launchService();   // service not running: start it now
             e->holdView(e->running?"hold state: focus, full screen, picture shown":"hold state: focus, full screen, no session (status)");
             e->startPolling(50);
@@ -989,10 +963,14 @@ void callScreenStep(Entry* e,long long now,bool running) {
     if(g_cs.endStep==2&&now-g_cs.actMs>=1500)g_cs.on=false;
 }
 
+static void sbTick(bmw::PluginApp* app, bool wantCarPlay);
+static void sbShutdown();
+
 void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
     bool running=false;
     readStatus(&running);
+    sbTick(app, running && g_phoneKind==2 && Entry::onAaSource());
     {
         const unsigned title=g_phoneKind==2?kTxtTitleCarPlay:g_phoneKind==1?kTxtTitleAndroid:kTxtTitleAny;
         if(title!=e->shownTitle){
@@ -1003,22 +981,43 @@ void TargetPoll::run() {
             app->updateModel(kHintModel,th);
         }
     }
-    {   // after the parking assistant (see g_pdcFromAa): iDrive comes back into our app by itself, on the hold state
+    {   // after the parking assistant / reverse gear (applicationType="Multimedia", audio source f6):
+        // first wait 700 ms in case iDrive returns by itself (e.g. FM/BT/AUX audio); if still on the inactive
+        // parking screen, nudge off via MENU and bring our hold page back with actionEvent 785 (with one retry).
         const long long now=now_ms();
         if(g_pdcBack){
             g_pdcBack=false;
-            // already back on the hold page (its focus came before the parking assistant's off; with the focus after it,
-            // holdFocus shows the picture): the picture again
-            if(running&&e->holdFocused()){if(unlink(kHidden)==0)plog("parking assistant off: iDrive is back on our page by itself, picture shown",0);}
+            if(running&&e->holdFocused()){
+                pdcStep=0;
+                if(unlink(kHidden)==0)plog("parking assistant off: iDrive is back on our page by itself, picture shown",0);
+            }
             else if(running){
-                g_pdcReturnUntil=now+6000;
-                plog("parking assistant off: waiting for iDrive to bring our page back",0);
+                pdcStep=1;
+                pdcAtMs=now+700;
+                plog("parking assistant off: waiting 700 ms for native return before MENU fallback",0);
             }
         }
-        if(g_pdcReturnUntil&&(e->holdFocused()||now>g_pdcReturnUntil)){
-            plog(e->holdFocused()?"parking assistant off: iDrive brought our page back":
-                 "parking assistant off: iDrive did not bring our page back within 6 s",0);
-            g_pdcReturnUntil=0;
+        if(pdcStep&&now>=pdcAtMs){
+            if(e->holdFocused()||!running||g_pdcActive||access(kLeave,F_OK)==0){
+                plog("parking assistant off: recovery done at step",pdcStep);
+                pdcStep=0;
+            }
+            else if(pdcStep==1){
+                int fd=open("/fs/ram3/nbt-aa-hmi-key",O_WRONLY|O_CREAT|O_TRUNC,0644);
+                if(fd>=0){write(fd,"01\n",3);close(fd);}
+                plog("parking assistant off: still off our page -> MENU to iDrive",0);
+                pdcStep=2;
+                pdcAtMs=now+900;
+            }
+            else if(pdcStep==2){
+                e->showHold("after parking assistant -> hold",false);
+                pdcStep=3;
+                pdcAtMs=now+1500;
+            }
+            else{
+                e->showHold("after parking assistant -> hold retry",false);
+                pdcStep=0;
+            }
         }
     }
     {   // iDrive's call screens (see kCall)
@@ -1138,22 +1137,27 @@ void TargetPoll::run() {
         // in the CarPlay-only call mode: the call screen's state does that (CallScreen).
         if(running)e->showUntilMs=g_cs.on?0:now_ms()+4000;
         unlink(kLeave);                    // an iDrive key from before this request (written also while hidden)
-        if(!running)plog("show request ignored: Android Auto not running",0);
+        const bool backAsk=!strncmp(showWhy,"back",4);   // long BACK opens the page also without a session
+        if(!running&&!backAsk)plog("show request ignored: Android Auto not running",0);
         else if(e->holdFocused()){
             if(!g_pdcActive&&unlink(kHidden)==0)plog("show request: page still focused, picture shown again",0);
             else plog("show request: already on screen",0);
         }
-        else e->showHold("show request");
+        else{
+            e->showAnyway=!running;
+            e->showHold(running?"show request":"show request from the driver (long BACK), no session: the status page");
+        }
     }
 
     if(e->showRetryAtMs&&now_ms()>=e->showRetryAtMs){
         e->showRetryAtMs=0;
+        const bool anyway=e->showAnyway;
+        e->showAnyway=false;
         // the driver left Android Auto with an iDrive key in between (car 2026-11-18: RADIO right after NAV was pulled
         // back): no retry, no follow-up
         if(access(kLeave,F_OK)==0){e->showUntilMs=0;plog("show request retry dropped: Android Auto left",0);}
-        else if(running&&!e->holdFocused()){
-            ++e->ignoredHolds;                                     // next event: the other number
-            e->showHold("show request not taken -> other focus event",false);
+        else if((running||anyway)&&!e->holdFocused()){
+            e->showHold("show request not taken -> action event once more",false);
         }
     }
     app->post(this,250);   // 250 ms: show requests (NAV key, parking assistant) take effect quickly
@@ -1190,7 +1194,6 @@ void Verifier::run() {
     pending=false;
     if(!e||e->stopping||!e->app||e->holdFocused())return;
     plog("verify: no hold state focused -> hide");
-    ++e->ignoredHolds;
     touch(kHidden);
 }
 void BackTo::run() {
@@ -1314,6 +1317,319 @@ bool sysGoFocus(void*,const bmw::Parcel& p) {
     return true;
 }
 
+// --- Top-right iDrive StatusBar CarPlay icon & label (no vtable patching) ---------------------------------------------
+// Registers kCarPlayStatusIconPng (40x51 RGBA PNG) into <raImageModel id="937"/> via PluginApp::updateModel, locates
+// CHmiStatusBarService::setEntertainmentSource and our CRemoteAppImageModel's dynamic SHmiResourceHandle at runtime via
+// QNX /proc/self/as + Itanium C++ ABI RTTI + OTF scope check under a SIGSEGV sigsetjmp guard (zero hardcoded addresses),
+// and sets the top-right statusbar source to "CarPlay" + icon when CarPlay owns audio, restoring BMW's saved local
+// source when switching away or disconnecting. Disabled cleanly if statusbar-icon.off exists in kPkgDir.
+static sigjmp_buf g_sbJump;
+static void sbSegvGuard(int) { siglongjmp(g_sbJump,1); }
+
+struct SbMap { unsigned long long start,end; int x,w; };
+static int sbMaps(procfs_mapinfo* info,int cap,SbMap* out,int omax) {
+    int as=open("/proc/self/as",O_RDONLY); if(as<0)return 0;
+    int total=0; if(devctl(as,DCMD_PROC_MAPINFO,NULL,0,&total)!=EOK||total<=0){close(as);return 0;}
+    if(total>cap)total=cap;
+    int got=0;
+    if(devctl(as,DCMD_PROC_MAPINFO,info,total*sizeof(info[0]),&got)!=EOK){close(as);return 0;}
+    close(as);
+    int n=0;
+    for(int i=0;i<got&&n<omax;++i){
+        if(info[i].vaddr>=0xc0000000ULL)continue;
+        if(!(info[i].flags&PROT_READ))continue;
+        out[n].start=info[i].vaddr; out[n].end=info[i].vaddr+info[i].size;
+        out[n].x=(info[i].flags&PROT_EXEC)?1:0;
+        out[n].w=(info[i].flags&PROT_WRITE)?1:0;
+        ++n;
+    }
+    return n;
+}
+static int sbInMaps(const SbMap* m,int n,unsigned long a,int needExec) {
+    for(int i=0;i<n;++i) if(a>=m[i].start&&a<m[i].end&&(!needExec||m[i].x))return 1;
+    return 0;
+}
+static int sbInRodata(const SbMap* m,int n,unsigned long a) {
+    for(int i=0;i<n;++i) if(a>=m[i].start&&a<m[i].end)return !m[i].w;
+    return 0;
+}
+static unsigned long sbFindStr(const SbMap* m,int n,const char* s) {
+    const size_t L=strlen(s)+1;
+    for(int i=0;i<n;++i){
+        if(m[i].w)continue;
+        const unsigned char* p=(const unsigned char*)(unsigned long)m[i].start;
+        const unsigned char* e=(const unsigned char*)(unsigned long)m[i].end;
+        for(;p+L<=e;++p) if(memcmp(p,s,L)==0)return (unsigned long)p;
+    }
+    return 0;
+}
+static int sbVtableLooksValid(const SbMap* m,int n,unsigned long vt) {
+    if(!sbInRodata(m,n,vt-8)||!sbInRodata(m,n,vt+15))return 0;
+    for(int k=0;k<4;++k){
+        const unsigned long fn=*(unsigned int*)(vt+4u*(unsigned)k);
+        if(!sbInMaps(m,n,fn,1))return 0;
+    }
+    return 1;
+}
+static unsigned long sbFindPrimaryVtable(const SbMap* m,int n,const char* rttiName,unsigned long* outTi) {
+    const unsigned long nm=sbFindStr(m,n,rttiName);
+    if(!nm)return 0;
+    for(int i=0;i<n;++i){
+        if(m[i].w)continue;
+        const unsigned char* s=(const unsigned char*)(unsigned long)m[i].start;
+        const unsigned char* e=(const unsigned char*)(unsigned long)m[i].end;
+        for(const unsigned char* p=s+4;p+4<=e;p+=4){
+            if(*(const unsigned int*)p!=(unsigned int)nm)continue;
+            const unsigned long ti=(unsigned long)p-4;
+            for(int j=0;j<n;++j){
+                if(m[j].w)continue;
+                const unsigned char* s2=(const unsigned char*)(unsigned long)m[j].start;
+                const unsigned char* e2=(const unsigned char*)(unsigned long)m[j].end;
+                for(const unsigned char* q=s2+4;q+4<=e2;q+=4){
+                    if(*(const unsigned int*)q!=(unsigned int)ti)continue;
+                    if(*(const int*)(q-4)!=0)continue;   // offset_to_top == 0 (primary vtable)
+                    const unsigned long vt=(unsigned long)q+4;
+                    if(sbVtableLooksValid(m,n,vt)){
+                        if(outTi)*outTi=ti;
+                        return vt;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+static unsigned long sbFindSecondaryVtable(const SbMap* m,int n,unsigned long ti,int* outBaseOff) {
+    unsigned long bestVt=0; int bestOff=0;
+    for(int j=0;j<n;++j){
+        if(m[j].w)continue;
+        const unsigned char* s2=(const unsigned char*)(unsigned long)m[j].start;
+        const unsigned char* e2=(const unsigned char*)(unsigned long)m[j].end;
+        for(const unsigned char* q=s2+4;q+4<=e2;q+=4){
+            if(*(const unsigned int*)q!=(unsigned int)ti)continue;
+            const int offTop=*(const int*)(q-4);
+            if(offTop>=-256&&offTop<=-32){
+                const int off=-offTop;
+                const unsigned long vt=(unsigned long)q+4;
+                if(sbInRodata(m,n,vt)&&sbInMaps(m,n,*(const unsigned int*)vt,1)){
+                    if(!bestVt||off<bestOff){bestVt=vt;bestOff=off;}
+                }
+            }
+        }
+    }
+    if(outBaseOff)*outBaseOff=bestOff;
+    return bestVt;
+}
+static unsigned long sbFindSetEntFn(const SbMap* m,int n,unsigned long sbVt,int* outSlot) {
+    const unsigned long sEnt=sbFindStr(m,n,"CHmiStatusBarService_setEntertainmentSource");
+    if(!sEnt)return 0;
+    // Static initializer pushes sEnt then pushes &g_otfScopeEntry into OTF_CppScopeEntry ctor
+    unsigned long scopeAddr=0;
+    const unsigned char patStr[5]={0x68,(unsigned char)sEnt,(unsigned char)(sEnt>>8),
+                                   (unsigned char)(sEnt>>16),(unsigned char)(sEnt>>24)};
+    for(int i=0;i<n&&!scopeAddr;++i){
+        if(!m[i].x)continue;
+        const unsigned char* s=(const unsigned char*)(unsigned long)m[i].start;
+        const unsigned char* e=(const unsigned char*)(unsigned long)m[i].end;
+        for(const unsigned char* p=s;p+10<=e;++p){
+            if(memcmp(p,patStr,5)==0&&p[5]==0x68){
+                const unsigned long cand=*(const unsigned int*)(p+6);
+                if(sbInMaps(m,n,cand,0)){scopeAddr=cand;break;}
+            }
+        }
+    }
+    if(!scopeAddr)return 0;
+    const unsigned char patScope[5]={0x68,(unsigned char)scopeAddr,(unsigned char)(scopeAddr>>8),
+                                     (unsigned char)(scopeAddr>>16),(unsigned char)(scopeAddr>>24)};
+    for(int slot=0;slot<48;++slot){
+        if(!sbInRodata(m,n,sbVt+4u*(unsigned)slot+3u))break;
+        const unsigned long fn=*(const unsigned int*)(sbVt+4u*(unsigned)slot);
+        if(!sbInMaps(m,n,fn,1)||!sbInMaps(m,n,fn+0x80,1))break;
+        const unsigned char* code=(const unsigned char*)fn;
+        if(code[0]!=0x55||code[1]!=0x89||code[2]!=0xe5)continue;
+        for(int k=0;k<0x70;++k){
+            if(memcmp(code+k,patScope,5)==0){
+                if(outSlot)*outSlot=slot;
+                return fn;
+            }
+        }
+    }
+    return 0;
+}
+static unsigned long sbFindStatusBarObj(const SbMap* m,int n,unsigned long sbVt,unsigned long sbTi) {
+    for(int i=0;i<n;++i){
+        if(!m[i].w)continue;
+        for(unsigned long long p=m[i].start;p+12<=m[i].end;p+=4){
+            if(*(volatile unsigned int*)p!=(unsigned int)sbVt)continue;
+            const unsigned long v1=*(volatile unsigned int*)(p+4);
+            const unsigned long v2=*(volatile unsigned int*)(p+8);
+            if(!sbInRodata(m,n,v1)||!sbInRodata(m,n,v1-8))continue;
+            if(!sbInRodata(m,n,v2)||!sbInRodata(m,n,v2-8))continue;
+            if(*(const unsigned int*)(v1-4)!=sbTi||*(const int*)(v1-8)!=-4)continue;
+            if(*(const unsigned int*)(v2-4)!=sbTi||*(const int*)(v2-8)!=-8)continue;
+            return (unsigned long)p;
+        }
+    }
+    return 0;
+}
+static uint32_t sbFindDynamicIconHandle(const SbMap* m,int n,unsigned long imgVt,unsigned long subVt,
+                                        int baseOff,unsigned remoteId) {
+    if(!imgVt||!subVt||baseOff<=0)return 0;
+    for(int i=0;i<n;++i){
+        if(!m[i].w)continue;
+        for(unsigned long long p=m[i].start;p+(unsigned long long)baseOff+0x30<=m[i].end;p+=4){
+            if(*(volatile unsigned int*)p!=(unsigned int)imgVt)continue;
+            if(*(volatile unsigned int*)(p+(unsigned long long)baseOff)!=(unsigned int)subVt)continue;
+            if(*(volatile unsigned int*)(p+(unsigned long long)baseOff+4u)!=remoteId)continue;
+            if(*(volatile unsigned char*)(p+(unsigned long long)baseOff+0x2cu)!=1)continue;
+            const uint32_t handle=*(volatile uint32_t*)(p+(unsigned long long)baseOff+0x28u);
+            if(handle!=0&&handle!=0xffffffffu)return handle;
+        }
+    }
+    return 0;
+}
+
+// Dinkumware QNX 6.5 std::basic_string<uint16_t> layout (28 bytes, inline SSO for size <= 7).
+struct SbU16String {
+    uint32_t pad;
+    uint16_t buf[8];
+    uint32_t size;
+    uint32_t cap;
+};
+typedef char SbU16SizeCheck[(sizeof(SbU16String)==28)?1:-1];
+
+static SbU16String sbMakeU16(const char* ascii) {
+    SbU16String s;
+    memset(&s,0,sizeof(s));
+    size_t len=0;
+    while(ascii&&ascii[len]&&len<7){
+        s.buf[len]=(uint16_t)(unsigned char)ascii[len];
+        ++len;
+    }
+    s.buf[len]=0;
+    s.size=(uint32_t)len;
+    s.cap=7;
+    return s;
+}
+
+static bool g_sbIconPushed=false, g_sbReady=false, g_sbGiveUp=false, g_sbApplied=false;
+static int g_sbRetries=0;
+static long long g_sbNextTryMs=0, g_sbReassertAtMs=0;
+static unsigned long g_sbSvc=0, g_sbSetEnt=0;
+static uint32_t g_sbIconHandle=0;
+
+static bool sbDisabled() {
+    char path[128];
+    pkgPath("statusbar-icon.off",path,sizeof(path));
+    return access(path,F_OK)==0;
+}
+static bool sbInvoke(const char* label,uint32_t handle) {
+    if(!g_sbSvc||!g_sbSetEnt)return false;
+    typedef void (*SbSetEntFn)(unsigned long,const SbU16String*,const uint32_t*,int);
+    const SbU16String u16=sbMakeU16(label);
+    bool ok=false;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    sigaction(SIGSEGV,&sa,&old);
+    if(sigsetjmp(g_sbJump,1)==0){
+        ((SbSetEntFn)g_sbSetEnt)(g_sbSvc,&u16,&handle,1);
+        ok=true;
+    } else {
+        g_sbGiveUp=true;
+        g_sbReady=false;
+        plog("statusbar: fault in setEntertainmentSource, disabling",0);
+    }
+    sigaction(SIGSEGV,&old,NULL);
+    return ok;
+}
+static bool sbResolve() {
+    static procfs_mapinfo info[2048];
+    static SbMap maps[1024];
+    const int n=sbMaps(info,2048,maps,1024);
+    if(!n)return false;
+    unsigned long sbTi=0, sbVt=0, sbSvc=0, sbFn=0;
+    unsigned long imgTi=0, imgVt=0, imgSubVt=0;
+    int sbSlot=-1, imgBaseOff=0;
+    uint32_t iconHandle=0;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    sigaction(SIGSEGV,&sa,&old);
+    if(sigsetjmp(g_sbJump,1)==0){
+        sbVt=sbFindPrimaryVtable(maps,n,"20CHmiStatusBarService",&sbTi);
+        if(sbVt&&sbTi){
+            sbFn=sbFindSetEntFn(maps,n,sbVt,&sbSlot);
+            sbSvc=sbFindStatusBarObj(maps,n,sbVt,sbTi);
+        }
+        imgVt=sbFindPrimaryVtable(maps,n,"20CRemoteAppImageModel",&imgTi);
+        if(imgVt&&imgTi){
+            imgSubVt=sbFindSecondaryVtable(maps,n,imgTi,&imgBaseOff);
+            iconHandle=sbFindDynamicIconHandle(maps,n,imgVt,imgSubVt,imgBaseOff,kStatusIconModel);
+        }
+    } else {
+        plog("statusbar: fault during discovery",0);
+    }
+    sigaction(SIGSEGV,&old,NULL);
+    char msg[220];
+    snprintf(msg,sizeof(msg),
+             "statusbar: resolve svc=0x%lx fn=0x%lx(slot=%d) icon=0x%08x(off=0x%x)",
+             sbSvc,sbFn,sbSlot,(unsigned)iconHandle,(unsigned)imgBaseOff);
+    plog(msg,0);
+    if(sbSvc&&sbFn&&iconHandle){
+        g_sbSvc=sbSvc;
+        g_sbSetEnt=sbFn;
+        g_sbIconHandle=iconHandle;
+        return true;
+    }
+    return false;
+}
+static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
+    if(sbDisabled()){
+        if(g_sbApplied){sbInvoke("",0);g_sbApplied=false;g_sbReassertAtMs=0;}
+        return;
+    }
+    const long long now=now_ms();
+    if(!g_sbIconPushed){
+        app->updateModel(kStatusIconModel,bmw::Image(kCarPlayStatusIconPng,sizeof(kCarPlayStatusIconPng)));
+        g_sbIconPushed=true;
+        g_sbNextTryMs=now+1000;
+        plog("statusbar: registered CarPlay icon into raImageModel",(int)kStatusIconModel);
+        return;
+    }
+    if(!g_sbReady&&!g_sbGiveUp&&now>=g_sbNextTryMs){
+        if(sbResolve()){
+            g_sbReady=true;
+        } else if(++g_sbRetries>=10){
+            g_sbGiveUp=true;
+            plog("statusbar: discovery gave up after retries",g_sbRetries);
+        } else {
+            g_sbNextTryMs=now+2000;
+        }
+    }
+    if(!g_sbReady)return;
+    if(wantCarPlay&&!g_sbApplied){
+        if(sbInvoke("CarPlay",g_sbIconHandle)){
+            g_sbApplied=true;
+            g_sbReassertAtMs=now+1500;
+            plog("statusbar: set CarPlay source and icon",1);
+        }
+    } else if(wantCarPlay&&g_sbApplied&&g_sbReassertAtMs&&now>=g_sbReassertAtMs){
+        g_sbReassertAtMs=0;
+        sbInvoke("CarPlay",g_sbIconHandle);
+    } else if(!wantCarPlay&&g_sbApplied){
+        sbInvoke("",0);
+        g_sbApplied=false;
+        g_sbReassertAtMs=0;
+        plog("statusbar: restored local BMW audio source",0);
+    }
+}
+static void sbShutdown() {
+    if(g_sbApplied){
+        sbInvoke("",0);
+        plog("statusbar: restored local BMW audio source on destroy",0);
+    }
+    g_sbIconPushed=false; g_sbReady=false; g_sbGiveUp=false; g_sbApplied=false;
+    g_sbRetries=0; g_sbNextTryMs=0; g_sbReassertAtMs=0;
+    g_sbSvc=0; g_sbSetEnt=0; g_sbIconHandle=0;
+}
+
 Entry entry;
 bool created=false;
 bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& p,const bmw::Bundle& c) {
@@ -1375,6 +1691,7 @@ void destroy(bmw::IPluginApp* p) {
     if(!created)return;
     plog("destroy()",0);
     entry.stopping=true;
+    sbShutdown();
     touch(kHidden);
     touch(kHmiDown);
     g_cds.unsubscribe();
