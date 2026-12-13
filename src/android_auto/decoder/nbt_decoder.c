@@ -1049,14 +1049,7 @@ static unsigned g_bg_r = 0, g_bg_g = 0, g_bg_b = 0, g_bg_a = 0xB4;
  * trip box, from its background to its text colour (sub_box), 10..15 = the volume popup's own colours (vol_draw). */
 enum { SUB_BOX_FIRST = 1, SUB_BOX_STEPS = 9 };
 enum { VOL_DARK = 10, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
-static const unsigned char g_vol_rgb[6][3] = {
-    {26, 29, 31},     /* VOL_DARK: the panel */
-    {83, 86, 87},     /* VOL_LIGHT: the panel's 1 px outline, as the box's: a quarter of the way to white */
-    {180, 190, 192},  /* VOL_EDGE: the bar's outline */
-    {4, 8, 12},       /* VOL_TRACK: the bar's empty part */
-    {250, 246, 196},  /* VOL_CREAM: the bar's fill */
-    {252, 253, 246},  /* VOL_PALE: the fill's edges and bright end, the speaker */
-};
+#include "nbt_vol_oem.h"
 
 static struct {
     void* stream;   /* the stream the subpicture belongs to */
@@ -1076,12 +1069,13 @@ static struct {
 static struct {
     long seq;          /* the last line's number; -1 = none read yet (the first is only the starting point) */
     int level, max, muted, type;
+    int x, y;          /* placed coordinates of the popup currently in g_sub.frame */
     int fade;          /* the fade-out step in the frame, 0 = not fading */
     long long until;   /* shown until (monotonic ms), then faded out */
     long long read_at; /* the file is read at most every VOL_POLL_MS */
     int off;           /* decoder.novolume */
     unsigned shown;    /* how many times, for the log */
-} g_vol = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+} g_vol = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 /* the frame rate overlay's state (fps_policy) */
 enum { FPS_W = 232, FPS_H = 34, FPS_X = 12, FPS_Y = 12, FPS_RADIUS = 8 };
@@ -1300,16 +1294,18 @@ static void panel_open(void)
         say("panel: out of memory");
         return;
     }
-    /* palette: see g_vol_rgb */
+    /* Palette: OnSubPicturePalette writes [R, G, B, 0xff] from (Y, Cr, Cb) without clamping, while
+     * NVVAOutputSurfacePutBitsIndexed reads little-endian 0xAARRGGBB ([B, G, R, A]). Swap R and B on input so
+     * colored entries (especially OEM champagne gold VOL_CREAM) render with accurate hue and stay in 0..255. */
     const unsigned luma = (299 * g_bg_r + 587 * g_bg_g + 114 * g_bg_b) / 1000;
     const double fg = luma > 128 ? 0 : 255, n = SUB_BOX_STEPS - 1;
     uint8_t palette[48];
     sub_ycrcb(0, 0, 0, palette);
     for (int k = 0; k < SUB_BOX_STEPS; ++k)
-        sub_ycrcb(g_bg_r + (fg - g_bg_r) * k / n, g_bg_g + (fg - g_bg_g) * k / n, g_bg_b + (fg - g_bg_b) * k / n,
+        sub_ycrcb(g_bg_b + (fg - g_bg_b) * k / n, g_bg_g + (fg - g_bg_g) * k / n, g_bg_r + (fg - g_bg_r) * k / n,
                   palette + 3 * (SUB_BOX_FIRST + k));
     for (int k = 0; k < 6; ++k)
-        sub_ycrcb(g_vol_rgb[k][0], g_vol_rgb[k][1], g_vol_rgb[k][2], palette + 3 * (VOL_DARK + k));
+        sub_ycrcb(g_vol_rgb[k][2], g_vol_rgb[k][1], g_vol_rgb[k][0], palette + 3 * (VOL_DARK + k));
     void* nv = g_car.nv;
     const uint32_t conf[2] = {(uint32_t)g_sub.fw, (uint32_t)g_sub.fh};
     const int r1 = ((nv_sub_configure_fn)nv_method(nv, NV_SUB_CONFIGURE))(nv, g_car.stream, conf);
@@ -1401,32 +1397,14 @@ static void box_take(void)
     say("panel: box hidden");
 }
 
-/* ---- the volume popup (user 2026-11-27) ----
- * iDrive's own volume popup is behind Android Auto's / CarPlay's picture, so ours is drawn into it: the stock look
- * (photo of the car's screen, the user's, 2026-11-27: a dark translucent panel with a light top edge, a speaker, a
- * dark bar with a light outline and a cream fill with a bright end, below it the audio's name: "Entertainment"
- * (user 2026-11-27) where the photo had "Navigation"). 540 x 84, centred, its middle at 2/3 of the height. Sizes
- * measured on that photo (a camera picture of the screen, so to a pixel or two), but 64 px narrower than its 604
- * (user 2026-12-03: it covered the trip box at its alternative place, 110..366 x 229..396 in a 1280 picture, and
- * erased part of it on the way out; 540 starts at 370, the bar is shorter). Kept clear of the phone's navigation bar
- * (vol_x, g_lay). The name in our font (DejaVu Sans
- * 22 px, made bold by drawing it twice, 1 px apart), at the bar's left edge as on the photo.
- * The level comes from /fs/ram3/nbt-aa-volume, one line "<number> <level> <maximum> <muted 0/1> <type>", written by
- * nbt_knob from the audio master's volume status (MOST 20/00 C08) on every step (the number counts up, so the same
- * level again, at the maximum, shows the popup too). Type 1 = "Entertainment", 2 = "Telephone call" (the keys during a call,
- * car 2026-12-01), others "Volume".
- * By hand: echo "1 12 40 0 1" > /fs/ram3/nbt-aa-volume
- * The first line read is only the starting point. Shown for VOL_SHOW_MS after the last change (the stock timing is
- * not measured), only while Android Auto's window is shown (otherwise iDrive's own popup is on screen).
- * decoder.novolume (file in the package): never shown. */
+/* ---- the volume popup (OEM BMW NBT 608 x 91 style, nbt_vol_oem.h) ----
+ * iDrive's own volume popup sits behind the CarPlay / Android Auto video window, so nbt_decoder composites an
+ * OEM-matched 608 x 91 metallic glass popup (brushed chrome top bevel, recessed black slider track, champagne-gold
+ * 3D fill with bottom laser highlight and incandescent glow tip, speaker / muted icon, and localized channel label).
+ * The level comes from /fs/ram3/nbt-aa-volume ("<seq> <level> <max> <muted 0/1> <type>"), written by nbt_knob on
+ * user volume control events (type 1 entertainment, 2 telephone, 3 navigation, others generic volume).
+ * decoder.novolume (package file): never shown. */
 #define VOL_FILE "/fs/ram3/nbt-aa-volume"
-enum { VOL_W = 540, VOL_H = 84, VOL_SHOW_MS = 3000, VOL_POLL_MS = 50 };
-enum { VOL_ICON_X = 48, VOL_ICON_W = 22, VOL_ICON_H = 26 };
-enum { VOL_BAR_X = 108, VOL_BAR_Y = 11, VOL_BAR_W = VOL_W - VOL_BAR_X - 50, VOL_BAR_H = 22, VOL_GLOW = 12 };
-enum { VOL_TEXT_TOP = 40 };   /* the name's glyph box (its capitals from about 5 px lower) */
-enum { VOL_RADIUS = PANEL_RADIUS, VOL_ALPHA = 12 };   /* corners as the box's; the panel's opacity (of 15) */
-/* dismissed: faded out in VOL_FADE_STEPS uploads over VOL_FADE_MS (user 2026-11-27) */
-enum { VOL_FADE_MS = 300, VOL_FADE_STEPS = 6 };
 static uint8_t g_vol_faded[VOL_W * VOL_H];
 static uint8_t g_vol_px[VOL_W * VOL_H];
 static uint8_t g_vol_text[VOL_W * VOL_H];   /* the name's coverage */
@@ -1456,135 +1434,70 @@ static void vol_text(const char* t, int x, int top)
     }
 }
 
-/* centred, its middle at 2/3 of the height; clear of the navigation bar (g_lay). "Alternative overlay position"
- * leaves it alone (only the trip box moves). */
-static int vol_x(void)
-{
-    const int x = (g_sub.fw - VOL_W) / 2;
-    if (!g_lay.right && x < g_lay.bar)
-        return g_lay.bar;
-    if (g_lay.right && x + VOL_W > g_sub.fw - g_lay.bar)
-        return g_sub.fw - g_lay.bar - VOL_W;
-    return x;
-}
-
 static int vol_y(void)
 {
-    return g_sub.fh * 2 / 3 - VOL_H / 2;
+    return g_sub.fh == 480 ? 280 : g_sub.fh * 2 / 3 - VOL_H / 2;
 }
 
-/* squared distance of the point from the segment a-b */
-static double seg_dist2(double px, double py, double ax, double ay, double bx, double by)
+/* Centred at OEM x=336 on 1280x480, kept clear of the phone navigation bar (g_lay.bar) and nudged past the trip
+ * box if they would overlap (e.g. small trip box in alternative left position). */
+static int vol_x(void)
 {
-    const double dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
-    double t = l > 0 ? ((px - ax) * dx + (py - ay) * dy) / l : 0;
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const double ex = ax + t * dx - px, ey = ay + t * dy - py;
-    return ex * ex + ey * ey;
-}
-
-/* the speaker: a magnet (a small box) and a cone, 2 px outlines, as the stock icon; muted: a slash across */
-static int vol_speaker(double x, double y, int muted)
-{
-    static const double pts[][2] = {{1.5, 8.5}, {7.5, 8.5}, {19.5, 1.5}, {19.5, 24.5}, {7.5, 17.5}, {1.5, 17.5}};
-    const int n = (int)(sizeof(pts) / sizeof(pts[0]));
-    for (int i = 0; i < n; ++i) {
-        const double* a = pts[i];
-        const double* b = pts[(i + 1) % n];
-        if (seg_dist2(x, y, a[0], a[1], b[0], b[1]) <= 1.0)
-            return 1;
-    }
-    if (seg_dist2(x, y, 7.5, 8.5, 7.5, 17.5) <= 1.0)   /* where the magnet meets the cone */
-        return 1;
-    return muted && seg_dist2(x, y, -1, 26, 22, 0) <= 1.21;
-}
-
-/* rounded corners, as the box's (shape_samples): coverage of the pixel (of 16, 4 x 4 samples) by the shape, or by
- * the same shape inset px inside it */
-static int vol_cover(int col, int row, double inset)
-{
-    int in = 0;
-    const double r = VOL_RADIUS - inset;
-    for (int sy = 0; sy < 4; ++sy)
-        for (int sx = 0; sx < 4; ++sx) {
-            const double x = col + (sx + 0.5) / 4, y = row + (sy + 0.5) / 4;
-            if (x < inset || y < inset || x > VOL_W - inset || y > VOL_H - inset)
-                continue;
-            const double cx = x < VOL_RADIUS ? VOL_RADIUS : x > VOL_W - VOL_RADIUS ? VOL_W - VOL_RADIUS : x;
-            const double cy = y < VOL_RADIUS ? VOL_RADIUS : y > VOL_H - VOL_RADIUS ? VOL_H - VOL_RADIUS : y;
-            in += (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
+    int x = (g_sub.fw - VOL_W) / 2;
+    const int min_x = g_lay.right ? 0 : g_lay.bar;
+    const int max_x = (g_lay.right ? g_sub.fw - g_lay.bar : g_sub.fw) - VOL_W;
+    if (x < min_x)
+        x = min_x;
+    if (x > max_x)
+        x = max_x;
+    if (g_sub.box_in) {
+        const int vy = vol_y();
+        const int v_over = vy < g_sub.y + g_panel.h && vy + VOL_H > g_sub.y;
+        const int h_over = x < g_sub.x + g_panel.w && x + VOL_W > g_sub.x;
+        if (v_over && h_over) {
+            const int right_x = g_sub.x + g_panel.w + 8;
+            const int left_x = g_sub.x - VOL_W - 8;
+            if (right_x <= max_x && right_x >= min_x)
+                x = right_x;
+            else if (left_x >= min_x && left_x <= max_x)
+                x = left_x;
         }
-    return in;
+    }
+    return x < 0 ? 0 : x;
 }
 
-/* the popup without its fill (alpha << 4 | index): only when the speaker or the name changes; the corners, outline,
- * speaker and name take some 20 ms on the car's processor, too long for every step (user 2026-11-27: laggy) */
+/* Remove the volume popup from its last drawn position and restore the trip box if the two overlapped. */
+static void vol_clear(void)
+{
+    if (!g_sub.vol_in)
+        return;
+    sub_put(g_vol.x, g_vol.y, VOL_W, VOL_H, 0);
+    g_sub.vol_in = 0;
+    g_vol.fade = 0;
+    if (g_sub.box_in && g_vol.x < g_sub.x + g_panel.w && g_vol.x + VOL_W > g_sub.x &&
+        g_vol.y < g_sub.y + g_panel.h && g_vol.y + VOL_H > g_sub.y)
+        sub_put(g_sub.x, g_sub.y, g_panel.w, g_panel.h, g_sub.box);
+}
+
+/* Cached popup base without the gold fill: rebuilt only when muted state or channel type changes. */
 static uint8_t g_vol_base[VOL_W * VOL_H];
 static int g_vol_base_muted = -1, g_vol_base_type = -1;
 static void vol_base(int muted, int type)
 {
-    const int by = VOL_BAR_Y, iy = VOL_BAR_Y + (VOL_BAR_H - VOL_ICON_H) / 2;
-    vol_text(osd_lang_en()
-                 ? (type == 1 ? "Entertainment" : type == 2 ? "Telephone call" : "Volume")
-                 : (type == 1 ? "娱乐" : type == 2 ? "电话" : "音量"),
-             VOL_BAR_X, VOL_TEXT_TOP);
-    for (int row = 0; row < VOL_H; ++row)
-        for (int col = 0; col < VOL_W; ++col) {
-            const int cover = vol_cover(col, row, 0), inner = vol_cover(col, row, 1);
-            int index, alpha;
-            {   /* the panel and its 1 px outline over it, as the box's (sub_box): the outline at least as opaque as
-                 * the panel, half way to opaque, a quarter of the way to white (VOL_LIGHT) */
-                const double a = VOL_ALPHA / 15.0, ola = (1 + a) / 2;
-                const double w = cover > 0 && cover > inner ? (double)(cover - inner) / cover : 0;
-                const double oa = ola * w, na = oa + a * (1 - oa);
-                index = na > 0 && oa / na >= 0.5 ? VOL_LIGHT : VOL_DARK;
-                alpha = (int)(na * 15 + 0.5);
-            }
-            const int bx = col - VOL_BAR_X, bry = row - by;
-            if (bx >= 0 && bx < VOL_BAR_W && bry >= 0 && bry < VOL_BAR_H) {   /* the bar */
-                alpha = 15;
-                if (bx == 0 || bx == VOL_BAR_W - 1 || bry == 0 || bry == VOL_BAR_H - 1)
-                    index = VOL_EDGE;
-                else
-                    index = VOL_TRACK;
-            }
-            const int ix = col - VOL_ICON_X, iry = row - iy;
-            if (ix >= -2 && ix < VOL_ICON_W + 2 && iry >= -2 && iry < VOL_ICON_H + 2 && vol_speaker(ix + 0.5, iry + 0.5, muted)) {
-                index = VOL_PALE;
-                alpha = 15;
-            }
-            /* the name: its coverage in the popup's own colours, darkest to lightest (no colour in between) */
-            const unsigned tc = g_vol_text[row * VOL_W + col];
-            if (tc >= 40) {
-                index = tc < 110 ? VOL_LIGHT : tc < 190 ? VOL_EDGE : VOL_PALE;
-                alpha = 15;
-            }
-            alpha = alpha * cover / 16;
-            g_vol_base[row * VOL_W + col] = alpha ? (uint8_t)(alpha << 4 | index) : 0;
-        }
+    const char* label = osd_lang_en()
+                            ? (type == 1 ? "Entertainment" : type == 2 ? "Telephone" : type == 3 ? "Navigation" : "Volume")
+                            : (type == 1 ? "娱乐" : type == 2 ? "电话" : type == 3 ? "导航" : "音量");
+    vol_text(label, VOL_TEXT_X, VOL_TEXT_TOP);
+    vol_oem_build_base(g_vol_base, g_vol_text, muted, VOL_DARK, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_PALE);
     g_vol_base_muted = muted;
     g_vol_base_type = type;
 }
 
-/* the popup for level / max into g_vol_px: the base, then the fill (cream, its top and bottom rows and its end
- * paler; the end fades in, dithered) */
 static void vol_draw(int level, int max, int muted, int type)
 {
-    static const unsigned char bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     if (muted != g_vol_base_muted || type != g_vol_base_type)
         vol_base(muted, type);
-    memcpy(g_vol_px, g_vol_base, sizeof(g_vol_px));
-    const int inner = VOL_BAR_W - 4;   /* outline and a 1 px gap on each side */
-    const int fill = max > 0 ? (int)((double)inner * (level < 0 ? 0 : level > max ? max : level) / max + 0.5) : 0;
-    for (int bry = 2; bry < VOL_BAR_H - 2; ++bry) {
-        const int row = VOL_BAR_Y + bry;
-        for (int bx = 2; bx < 2 + fill; ++bx) {
-            const int col = VOL_BAR_X + bx, end = 2 + fill - bx;   /* 1 = the last column */
-            const int glow = end <= VOL_GLOW && bayer[row & 3][col & 3] * VOL_GLOW >= (end - 1) * 16;
-            const int index = bry == 2 || bry == VOL_BAR_H - 3 || end <= 2 || glow ? VOL_PALE : VOL_CREAM;
-            g_vol_px[row * VOL_W + col] = (uint8_t)(15 << 4 | index);
-        }
-    }
+    vol_oem_draw_fill(g_vol_px, g_vol_base, level, max, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
 }
 
 /* every window policy round: a new line in VOL_FILE shows the popup, VOL_SHOW_MS after the last one it goes */
@@ -1612,10 +1525,15 @@ static void vol_policy(long long now)
             if (!first && g_win.shown == 1) {
                 if (g_vol.shown++ < 20)
                     say("volume: %d of %d%s", level, max, muted ? ", muted" : "");
+                const int nx = vol_x(), ny = vol_y();
+                if (g_sub.vol_in && (nx != g_vol.x || ny != g_vol.y))
+                    vol_clear();
                 if (!g_sub.vol_in || g_vol.fade || level != g_vol.level || max != g_vol.max ||
                     muted != g_vol.muted || type != g_vol.type) {
                     vol_draw(level, max, muted, type);
-                    sub_put(vol_x(), vol_y(), VOL_W, VOL_H, g_vol_px);
+                    g_vol.x = nx;
+                    g_vol.y = ny;
+                    sub_put(g_vol.x, g_vol.y, VOL_W, VOL_H, g_vol_px);
                 }
                 g_vol.level = level;
                 g_vol.max = max;
@@ -1628,9 +1546,7 @@ static void vol_policy(long long now)
         }
     }
     if (g_sub.vol_in && now >= g_vol.until + VOL_FADE_MS) {
-        sub_put(vol_x(), vol_y(), VOL_W, VOL_H, 0);
-        g_sub.vol_in = 0;
-        g_vol.fade = 0;
+        vol_clear();
     } else if (g_sub.vol_in && now >= g_vol.until) {   /* fading: each step its alpha scaled down */
         const int step = 1 + (int)((now - g_vol.until) * VOL_FADE_STEPS / VOL_FADE_MS);   /* 1 .. VOL_FADE_STEPS */
         if (step != g_vol.fade && step < VOL_FADE_STEPS) {
@@ -1640,7 +1556,7 @@ static void vol_policy(long long now)
                 const int a = (g_vol_px[i] >> 4) * keep / VOL_FADE_STEPS;
                 g_vol_faded[i] = a ? (uint8_t)(a << 4 | (g_vol_px[i] & 15)) : 0;
             }
-            sub_put(vol_x(), vol_y(), VOL_W, VOL_H, g_vol_faded);
+            sub_put(g_vol.x, g_vol.y, VOL_W, VOL_H, g_vol_faded);
         }
     }
 }
@@ -1793,11 +1709,7 @@ static void layout_poll(void)
         return;
     /* out of the picture at the old places, back in at the new ones */
     const int vol_in = g_sub.vol_in && !g_vol.fade, fps_in = g_sub.fps_in;
-    if (g_sub.vol_in) {
-        sub_put(vol_x(), vol_y(), VOL_W, VOL_H, 0);
-        g_sub.vol_in = 0;
-        g_vol.fade = 0;
-    }
+    vol_clear();
     if (fps_in)
         sub_put(fps_x(), fps_y(), FPS_W, FPS_H, 0);
     box_take();
@@ -1807,7 +1719,9 @@ static void layout_poll(void)
     panel_geometry();
     g_sub.dirty = 1;   /* the box back at its new place (panel_policy) */
     if (vol_in) {
-        sub_put(vol_x(), vol_y(), VOL_W, VOL_H, g_vol_px);
+        g_vol.x = vol_x();
+        g_vol.y = vol_y();
+        sub_put(g_vol.x, g_vol.y, VOL_W, VOL_H, g_vol_px);
         g_sub.vol_in = 1;
     }
     if (fps_in)
@@ -1834,11 +1748,8 @@ static void settings_poll(long long now)
     if (vol_off != g_vol.off) {
         g_vol.off = vol_off;
         say("volume popup %s", vol_off ? "off" : "on");
-        if (vol_off && g_sub.vol_in) {
-            sub_put(vol_x(), vol_y(), VOL_W, VOL_H, 0);
-            g_sub.vol_in = 0;
-            g_vol.fade = 0;
-        }
+        if (vol_off && g_sub.vol_in)
+            vol_clear();
         if (!vol_off) {
             g_vol.seq = -1;   /* the next line is only the starting point again */
             vol_base(0, 1);
