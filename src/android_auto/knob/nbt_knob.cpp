@@ -1451,6 +1451,8 @@ std::string telWant() {
     static std::string last;
     static unsigned long counter = ~0ul;
     static long long movedMs = 0;
+    static long long emptyMs = 0;       // since when the file reads as nothing after a want
+    static bool emptySaid = false;
     char b[48] = "", what[16] = "";
     unsigned long n = 0;
     if (FILE* f = fopen(kTelWant, "r")) {
@@ -1459,6 +1461,15 @@ std::string telWant() {
     }
     if (sscanf(b, "%15s %lu", what, &n) != 2) what[0] = 0;
     const long long now = nowMs();
+    // "nothing" only once it lasts 500 ms (car 2026-12-12): an nbt_carplay that rewrites the file in place could be
+    // read between its truncate and its write, and that empty read took the call connection down mid-call (the far
+    // end unheard; once the connection did not come back). nbt_carplay now renames a whole file over it; this guards
+    // older ones and anything else that reads empty for a moment.
+    if (!what[0] && !last.empty()) {
+        if (!emptyMs) emptyMs = now;
+        if (now - emptyMs < 500) { snprintf(what, sizeof(what), "%s", last.c_str()); n = counter; }
+        else if (!emptySaid) { emptySaid = true; printf("[Tel] %s: the want file reads as nothing for 500 ms: as none\n", last.c_str()); }
+    } else { emptyMs = 0; emptySaid = false; }
     if (n != counter || what != last) { counter = n; last = what; movedMs = now; }
     if (what[0]) g_telWantN = n;
     if (what[0] && now - movedMs >= 3000) {

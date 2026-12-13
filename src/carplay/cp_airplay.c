@@ -267,6 +267,7 @@ static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;   /* g_cur and event sen
  * OrpheeGT"). Before, an older session's SETUP or end closed the current one's screen and sound. */
 static struct session* g_cur;
 static int g_sessions;
+static int g_open;
 static const struct iap2_carplay* g_wireless;              /* wireless: the iAP2 tunnel's CarPlay parameters */
 
 /* ---- encrypted frames: {u16 LE length, ciphertext, 16-byte tag}, AAD = the length, nonce = counter ---- */
@@ -860,6 +861,13 @@ static struct bp* info_plist(void)
      * Apple's AirPlay constants, xcertplay only uses 1) */
     bp_set(disp, "features", bp_int(0x02));
     bp_set(disp, "primaryInputDevice", bp_int(3));
+    /* the initial UI and map appearance: automatic (0), so the iPhone follows setNightMode (see airplay_night_poll);
+     * the keys ChairPlay (GPL-3.0, upstream docs/TANG21_APPEARANCE.md: car-tested there, CarPlay followed the head
+     * unit's light / dark only once these were declared) sends, written here again */
+    bp_set(disp, "uiAppearanceMode", bp_int(0));
+    bp_set(disp, "uiAppearanceSetting", bp_int(0));
+    bp_set(disp, "mapAppearanceMode", bp_int(0));
+    bp_set(disp, "mapAppearanceSetting", bp_int(0));
     list = bp_set(disp, "viewAreas", bp_array());
     area = bp_add(list, bp_dict());
     bp_set(area, "viewAreaIndex", bp_int(0));
@@ -926,7 +934,15 @@ static void pair_setup(struct session* s, const struct request* q, struct respon
         s->srp_ready = 1;
         say("airplay: pair-setup M1 -> M2 (SRP in %lld ms)", ms_now() - t0);
         tlv_byte(out, &at, T_STATE, 2);
-        tlv_put(out, &at, T_KEY, s->srp.B, sizeof(s->srp.B));
+        {
+            const unsigned char* bp = s->srp.B;
+            unsigned bn = (unsigned)sizeof(s->srp.B);
+            while (bn > 1 && !*bp) {
+                ++bp;
+                --bn;
+            }
+            tlv_put(out, &at, T_KEY, bp, bn);
+        }
         tlv_put(out, &at, T_SALT, s->srp.salt, sizeof(s->srp.salt));
     } else if (st[0] == 3) {   /* M3 -> M4: the proofs */
         unsigned char M2[64];
@@ -934,7 +950,7 @@ static void pair_setup(struct session* s, const struct request* q, struct respon
         const int pn = tlv_get(q->body, q->body_n, T_PROOF, proof, sizeof(proof));
         if (!s->srp_ready || an <= 0 || pn != 64 ||
             srp_verify(&s->srp, A, (unsigned)an, proof, (unsigned)pn, s->K, M2)) {
-            say("airplay: pair-setup M3: wrong proof");
+            say("airplay: pair-setup M3: wrong proof (A %d bytes)", an);
             tlv_error(a, 4);
             return;
         }
@@ -1039,7 +1055,10 @@ static void pair_verify(struct session* s, const struct request* q, struct respo
         const unsigned char* ltpk;
         const int k = tlv_get(q->body, q->body_n, T_DATA, data, sizeof(data));
         nonce_label(nonce, "PV-Msg03");
-        if (k < 16 || aead_open(s->verify_key, nonce, 0, 0, data, (unsigned)k, sub)) {
+        /* data (300) holds more than sub (200), and mbedtls_chachapoly_auth_decrypt writes all k - 16 bytes before it
+         * checks the tag: a longer T_DATA ran past sub on the stack, before pairing is checked. A real M3 is about
+         * 120 bytes (T_ID, T_SIG, the tag). */
+        if (k < 16 || (unsigned)k - 16 > sizeof(sub) || aead_open(s->verify_key, nonce, 0, 0, data, (unsigned)k, sub)) {
             say("airplay: pair-verify M3 not authentic");
             tlv_error(a, 4);
             return;
@@ -1304,6 +1323,62 @@ void airplay_request_ui(const char* url)
     send_simple("requestUI", p);
 }
 
+/* Night mode (user 2026-12-06: "Color scheme" in Advanced, color-scheme in the package: "day" / "night"; none =
+ * Automatic, by the headlights as for Android Auto: the HMI plugin writes CDS controls.headlights to
+ * /fs/ram3/nbt-aa-headlights as '{"headlights":N}', 0 = day). The iPhone is told with the command setNightMode
+ * {params: {nightMode: bool}} on the event connection, once it is up and whenever the value changes (checked once a
+ * second, airplay_night_poll from nbt_carplay's watch thread), as ChairPlay (GPL-3.0, upstream AirPlaySession
+ * setNightMode: a pending value sent when the event channel is ready) does; /info declares the automatic UI and map
+ * appearance it needs (the display's uiAppearance* / mapAppearance* keys). Not car-tested here. */
+#define COLOR_SCHEME_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/color-scheme"
+#define HEADLIGHTS_FILE "/fs/ram3/nbt-aa-headlights"
+static int g_night_told = -1;   /* what the iPhone was told on this event connection; -1 nothing yet */
+
+/* 1 night, 0 day, -1 unknown (Automatic without the headlights' value: the iPhone keeps its own) */
+static int night_wanted(const char** why)
+{
+    char b[96];
+    int n = file_read(COLOR_SCHEME_FILE, b, sizeof(b) - 1);
+    const char* p;
+    if (n > 0) {
+        b[n] = 0;
+        if (!strncmp(b, "night", 5)) { *why = "Color scheme: Night"; return 1; }
+        if (!strncmp(b, "day", 3)) { *why = "Color scheme: Day"; return 0; }
+    }
+    n = file_read(HEADLIGHTS_FILE, b, sizeof(b) - 1);
+    if (n <= 0)
+        return -1;
+    b[n] = 0;
+    p = strstr(b, "\"headlights\":");
+    if (!p || p[13] < '0' || p[13] > '9')
+        return -1;
+    *why = "Automatic, the headlights";
+    return atoi(p + 13) != 0;
+}
+
+void airplay_night_poll(void)
+{
+    static long long next;
+    const char* why = "";
+    struct bp* p;
+    int n;
+    if (ms_now() < next)
+        return;
+    next = ms_now() + 1000;
+    if (!airplay_connected()) {
+        g_night_told = -1;   /* a new event connection is told again */
+        return;
+    }
+    n = night_wanted(&why);
+    if (n < 0 || n == g_night_told)
+        return;
+    p = bp_dict();
+    bp_set(p, "nightMode", bp_bool(n));
+    send_simple("setNightMode", p);
+    g_night_told = n;
+    say("airplay: night mode %s (%s)", n ? "on" : "off", why);
+}
+
 int airplay_connected(void)
 {
     int r;
@@ -1318,6 +1393,15 @@ int airplay_sessions(void)
     int r;
     pthread_mutex_lock(&g_m);
     r = g_sessions;
+    pthread_mutex_unlock(&g_m);
+    return r;
+}
+
+int airplay_open(void)
+{
+    int r;
+    pthread_mutex_lock(&g_m);
+    r = g_open;
     pthread_mutex_unlock(&g_m);
     return r;
 }
@@ -1827,6 +1911,7 @@ static void handle_command(struct session* s, const struct bp* body)
     log_plist("command", body);
     if (!strcmp(type, "modesChanged") && params) {
         const struct bp* states = bp_get(params, "appStates");
+        const struct bp* resources = bp_get(params, "resources");
         unsigned i;
         if (states && states->type == BP_ARRAY)
             for (i = 0; i < states->n; ++i)
@@ -1837,6 +1922,11 @@ static void handle_command(struct session* s, const struct bp* body)
                     else
                         flag_clear("/fs/ram3/nbt-aa-voice");
                 }
+        if (resources && resources->type == BP_ARRAY)
+            for (i = 0; i < resources->n; ++i)
+                if (bp_num_or(resources->items[i], "resourceID", -1) == 2 &&
+                    bp_num_or(resources->items[i], "entity", -1) == 1)
+                    audio_main_audio_active();
     } else if (!strcmp(type, "disableBluetooth") && params) {
         /* the iPhone's own Bluetooth address: nbt_knob turns the NBT's Bluetooth audio off for it while the file
          * exists (native_service removes it when the session ends), so after a call the music stays with CarPlay */
@@ -1957,6 +2047,8 @@ static void session_end(struct session* s)
     int current;
     s->closing = 1;
     pthread_mutex_lock(&g_m);
+    if (g_open > 0)
+        --g_open;
     current = g_cur == s;
     if (current)
         g_cur = 0;
@@ -1992,6 +2084,7 @@ static void* session_thread(void* arg)
     say("airplay: connection from %s", net_text(&s->peer, peer, sizeof(peer)));
     pthread_mutex_lock(&g_m);
     ++g_sessions;   /* g_cur: at pair-verify */
+    ++g_open;
     pthread_mutex_unlock(&g_m);
     while (!g_stop) {
         struct request q;

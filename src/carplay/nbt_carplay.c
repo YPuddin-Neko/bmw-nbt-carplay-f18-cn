@@ -74,13 +74,14 @@ static void* watch(void* arg)
         }
         if (usb_gone())
             g_stop = 1;
+        airplay_night_poll();
         if (g_opt.wireless && g_relay_up && airplay_active() && screen_last_message() &&
             ms_now() - screen_last_message() > 10000) {   /* over Wi-Fi a vanished iPhone closes nothing */
             say("nbt_carplay: nothing from the iPhone for 10 s (out of range?): session over");
             g_stop = 1;
         }
-        if (g_opt.wireless && g_relay_up) {   /* the session is over 5 s after the AirPlay session ended */
-            if (airplay_active()) {
+        if (g_opt.wireless && g_relay_up) {   /* the session is over 5 s after all AirPlay connections ended */
+            if (airplay_open() || airplay_active()) {
                 seen = 1;
                 idle_since = 0;
             } else if (seen && !idle_since)
