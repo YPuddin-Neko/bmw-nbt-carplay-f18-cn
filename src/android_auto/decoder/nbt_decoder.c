@@ -170,8 +170,9 @@ static struct {
     int writing, newest, showing, fresh;
     pthread_mutex_t lock;
     pthread_cond_t posted;
-} g_box = {.writing = 0, .newest = 1, .showing = 2, .lock = PTHREAD_MUTEX_INITIALIZER,
-           .posted = PTHREAD_COND_INITIALIZER};
+} g_box = {.writing = 0, .newest = 1, .showing = 2, .lock = PTHREAD_MUTEX_INITIALIZER};
+/* g_box.posted is made in main(): it waits on CLOCK_MONOTONIC (the display thread's timed wait) */
+static clockid_t g_wait_clock = CLOCK_MONOTONIC;   /* the clock that wait really counts on (main()) */
 
 static struct {
     volatile int shown;   /* -1 not set yet */
@@ -190,8 +191,10 @@ static struct {
     unsigned long total;
 } g_stat;
 
-/* pictures shown since the start (repeats not counted), for the frame rate overlay (decoder.showfps); under g_box.lock */
+/* pictures shown since the start (repeats not counted) and decoded stream size, for the frame rate overlay
+ * (decoder.showfps); under g_box.lock */
 static unsigned long g_fps_shown;
+static int g_fps_w, g_fps_h;
 
 static AVCodecContext* g_dec;
 static AVFrame* g_frame;
@@ -1081,13 +1084,14 @@ static struct {
 } g_vol = {-1, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 /* the frame rate overlay's state (fps_policy) */
-enum { FPS_W = 104, FPS_H = 34, FPS_X = 12, FPS_Y = 12, FPS_RADIUS = 8 };
+enum { FPS_W = 232, FPS_H = 34, FPS_X = 12, FPS_Y = 12, FPS_RADIUS = 8 };
 static struct {
     int on;               /* decoder.showfps */
     int value;            /* the number in the frame, -1 none */
+    int w, h;             /* the resolution in the frame */
     unsigned long last;   /* g_fps_shown at the last second */
     long long at;
-} g_fps = {0, -1, 0, 0};
+} g_fps = {0, -1, 0, 0, 0, 0};
 
 /* ---- where the overlays go (2026-12-03, not car-tested) ----
  * CarPlay's dock and Android Auto's rail, the phone's navigation bar, run down the driver's side of the picture
@@ -1261,6 +1265,7 @@ static void panel_open(void)
     g_sub.box_in = g_sub.vol_in = g_sub.fps_in = g_sub.live = g_sub.upload = 0;
     g_fps.on = 0;
     g_fps.value = -1;
+    g_fps.w = g_fps.h = 0;
     g_vol.seq = -1;
     if (g_opt.width < PANEL_X + PANEL_W) {
         say("panel: window only %d wide (split screen), no box", g_opt.width);
@@ -1597,6 +1602,9 @@ static void vol_policy(long long now)
             if (!fgets(line, sizeof(line), f))
                 line[0] = 0;
             fclose(f);
+        } else if (g_vol.seq == -1) {
+            /* No volume file yet at startup: the first user volume change (seq 1) should show the popup. */
+            g_vol.seq = 0;
         }
         if (sscanf(line, "%ld %d %d %d %d", &seq, &level, &max, &muted, &type) >= 3 && seq != g_vol.seq) {
             const int first = g_vol.seq == -1;
@@ -1662,10 +1670,13 @@ static int round_cover(int col, int row, int w, int h, double r0, double inset)
     return in;
 }
 
-static void fps_draw(int value)
+static void fps_draw(int value, int w, int h)
 {
-    char text[16];
-    snprintf(text, sizeof(text), "%d fps", value);
+    char text[32];
+    if (w > 0 && h > 0)
+        snprintf(text, sizeof(text), "%dx%d  %d fps", w, h, value);
+    else
+        snprintf(text, sizeof(text), "%d fps", value);
     static uint8_t cov[FPS_W * FPS_H];
     memset(cov, 0, sizeof(cov));
     int x = 0;
@@ -1712,11 +1723,12 @@ static int fps_y(void)
     return FPS_Y;
 }
 
-/* once a second: the frame rate into the overlay while it is on and the window is shown */
+/* once a second: the resolution and frame rate into the overlay while it is on and the window is shown */
 static void fps_policy(long long now)
 {
     pthread_mutex_lock(&g_box.lock);
     const unsigned long shown = g_fps_shown;
+    const int w = g_fps_w, h = g_fps_h;
     pthread_mutex_unlock(&g_box.lock);
     const long long dt = g_fps.at ? now - g_fps.at : 0;
     const int value = dt > 0 ? (int)((shown - g_fps.last) * 1000 / dt) : -1;
@@ -1728,15 +1740,18 @@ static void fps_policy(long long now)
             sub_put(fps_x(), fps_y(), FPS_W, FPS_H, 0);
             g_sub.fps_in = 0;
             g_fps.value = -1;
+            g_fps.w = g_fps.h = 0;
         }
         return;
     }
-    if (g_sub.fps_in && value == g_fps.value)
+    if (g_sub.fps_in && value == g_fps.value && w == g_fps.w && h == g_fps.h)
         return;
-    fps_draw(value);
+    fps_draw(value, w, h);
     sub_put(fps_x(), fps_y(), FPS_W, FPS_H, g_fps_px);
     g_sub.fps_in = 1;
     g_fps.value = value;
+    g_fps.w = w;
+    g_fps.h = h;
 }
 
 /* the first word of a small file: "left" / "right" -> 0 / 1; -1 neither or no file */
@@ -1899,8 +1914,11 @@ static void* display_thread(void* arg)
                 pthread_cond_wait(&g_box.posted, &g_box.lock);
                 continue;
             }
+            /* on the clock g_box.posted waits on (main()): the car sets its calendar clock while it runs, and a
+             * wait against that one ends far too early or, after a step back, that much too late: no repeats then,
+             * and the car fades a window that gets no picture */
             struct timespec until;
-            clock_gettime(CLOCK_REALTIME, &until);
+            clock_gettime(g_wait_clock, &until);
             until.tv_nsec += g_opt.repeat_ms % 1000 * 1000000;
             until.tv_sec += g_opt.repeat_ms / 1000 + until.tv_nsec / 1000000000;
             until.tv_nsec %= 1000000000;
@@ -1927,7 +1945,7 @@ static void* display_thread(void* arg)
     }
 }
 
-static void post_picture(void)
+static void post_picture(int w, int h)
 {
     static int started;
     pthread_mutex_lock(&g_box.lock);
@@ -1937,6 +1955,10 @@ static void post_picture(void)
     if (g_box.fresh)
         ++g_stat.replaced;
     g_box.fresh = 1;
+    if (w > 0 && h > 0) {
+        g_fps_w = w;
+        g_fps_h = h;
+    }
     pthread_cond_signal(&g_box.posted);
     pthread_mutex_unlock(&g_box.lock);
     if (!started) {
@@ -2337,7 +2359,7 @@ static void picture_out(const AVFrame* f)
         }
         p->surface = g_hw.surf[handle];
         p->number = g_stat.total;
-        post_picture();
+        post_picture(f->width > 0 ? f->width : g_car.w, f->height > 0 ? f->height : g_car.h);
         return;
     }
     if (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) {
@@ -2372,7 +2394,7 @@ static void picture_out(const AVFrame* f)
     struct picture* p = &g_box.pic[g_box.writing];
     to_nv12(f, p);
     p->number = g_stat.total;
-    post_picture();
+    post_picture(f->width, f->height);
 }
 
 /* ---- Annex B -> access units ---- */
@@ -2592,6 +2614,23 @@ int main(int argc, char** argv)
     }
     if (!g_opt.input)
         return usage();
+    {   /* as nbt_carplay's cond_init_mono() (cp_clock.h), which runs on the same head unit */
+        pthread_condattr_t a;
+        int made = 0;
+        if (pthread_condattr_init(&a) == 0) {
+            if (pthread_condattr_setclock(&a, CLOCK_MONOTONIC) == 0)
+                made = pthread_cond_init(&g_box.posted, &a) == 0;
+            pthread_condattr_destroy(&a);
+        }
+        if (!made) {   /* fallback: calendar clock for both the condvar and its timed wait */
+            g_wait_clock = CLOCK_REALTIME;
+            say("nbt_decoder: no condition variable on CLOCK_MONOTONIC: the repeat timer counts on the calendar clock");
+            if (pthread_cond_init(&g_box.posted, 0) != 0) {
+                say("nbt_decoder: no condition variable");
+                return 2;
+            }
+        }
+    }
     g_opt.stale_ms = read_number("decoder.stale", 5000);
     g_opt.repeat_ms = read_number(RT_DIR "/decoder.repeat", 50);
     signal(SIGTERM, on_signal);

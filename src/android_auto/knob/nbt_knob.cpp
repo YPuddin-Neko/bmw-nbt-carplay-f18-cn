@@ -114,6 +114,11 @@
 #include <string>
 #include <vector>
 
+// knob.log: every line begins with the time since the head unit started (log_stamp.hpp). Off for --trace (those lines
+// carry their own time) and for --probe.
+#include "log_stamp.hpp"
+#define printf stamped
+
 namespace {
 volatile sig_atomic_t g_stop = 0;
 void onSignal(int) { g_stop = 1; }
@@ -278,8 +283,10 @@ volatile bool g_cpOnly = false;
 // PHONE pressed for the cluster's phone list: the list opens on the release (car 2026-12-03: opened on the press, it
 // came ~100 ms before the HMI's "Connect telephone", sent on the release, and the cluster showed the HMI's)
 bool g_phoneListPressed = false;
+void onWheelVolume(const nbt::most::View& m);
 void onWheel(const nbt::most::View& m, void*) {
     if (m.fkt == 0x512) { onVoiceButton(m); return; }                    // voice button (PTTButton1)
+    if (m.fkt == 0x401) { onWheelVolume(m); return; }                    // steering wheel volume + / -
     // phone button (01 pressed, 00 released; a copy per HMI receiver): KEYCODE_HEADSETHOOK 79 for CarPlay, which
     // answers / ends a call over its telephony HID (user 2026-11-27: over iDrive's Bluetooth it took ages). Android
     // Auto drops 79 (allowed_key); iDrive still gets the button
@@ -2083,20 +2090,22 @@ bool g_trip = true;
 long long g_tripNextGet = 0;
 unsigned be16(const uint8_t* p) { return (unsigned)p[0] << 8 | p[1]; }
 void setTrip(int& v, int x) { if (v != x) { v = x; g_tripDirty = true; } }
+// cluster "no value" sentinels (km 16-bit, hours/averages 12-bit: 0xFFD / 0xFFFD) -> -1 ("--" on the box)
+int kombiVal(unsigned v, unsigned noValue) { return v >= noValue ? -1 : (int)v; }
 
 void onTripStatus(const nbt::most::View& m, void*) {
     if (m.src != 0x0101 || m.op != 0xC) return;
     pthread_mutex_lock(&g_tripMx);
     if (m.fkt == 0x509 && m.len >= 10) {
-        setTrip(g_tripSpeed, (int)be16(m.data + 4));
-        setTrip(g_tripCons, (int)be16(m.data + 8));
+        setTrip(g_tripSpeed, kombiVal(be16(m.data + 4), 0xFFD));
+        setTrip(g_tripCons, kombiVal(be16(m.data + 8), 0xFFD));
     } else if (m.fkt == 0x510 && m.len >= 8) {
         setTrip(g_tripStartH, m.data[5] < 24 ? m.data[5] : -1);
         setTrip(g_tripStartM, m.data[6] < 60 ? m.data[6] : -1);
     } else if (m.fkt == 0x511 && m.len >= 7) {
-        setTrip(g_tripHours, (int)be16(m.data + 2));
+        setTrip(g_tripHours, kombiVal(be16(m.data + 2), 0xFFD));
         setTrip(g_tripMin, m.data[4] < 60 ? m.data[4] : -1);
-        setTrip(g_tripKm, (int)be16(m.data + 5));
+        setTrip(g_tripKm, kombiVal(be16(m.data + 5), 0xFFFD));
     }
     pthread_mutex_unlock(&g_tripMx);
 }
@@ -2116,17 +2125,73 @@ void onTripStatus(const nbt::most::View& m, void*) {
 // not muted). Not in a --trace copy.
 const char* const kVolumeFile = "/fs/ram3/nbt-aa-volume";
 long long g_muteKeyAt = -100000;
+long long g_volKeyAt = -100000;
+long long g_volKnobHeldAt = -100000;
+long long g_volWheelHeldAt = -100000;
+long long g_telVolAt = -100000;
+bool g_volKnobHeld = false;
+bool g_volWheelHeld = false;
 bool g_muted = false;
-void onMuteKey(const nbt::most::View& m, void*) {
-    if (m.len >= 1 && m.data[0] == 0x01) g_muteKeyAt = nowMs();
+// Steering wheel volume +/- (15/02 401: 00 00 02 01 up, 00 00 01 01 down, 00 00 00 00 released)
+void onWheelVolume(const nbt::most::View& m) {
+    if (m.len < 2) return;
+    const long long now = nowMs();
+    bool active = false;
+    if (m.len >= 4) active = (m.data[2] == 0x01 || m.data[2] == 0x02) && m.data[3] != 0;
+    else {
+        for (size_t i = 0; i < m.len; ++i)
+            if (m.data[i]) { active = true; break; }
+    }
+    if (active) {
+        g_volKeyAt = now;
+        g_volWheelHeld = true;
+        g_volWheelHeldAt = now;
+    } else if (g_volWheelHeld) {
+        g_volWheelHeld = false;
+        g_volKeyAt = now;
+    }
+}
+// Dashboard volume knob (15/0C C01: 02 01 right, 01 01 left, 00 00 released) and mute button (15/0C C04: 01 pressed)
+void onVolKnob(const nbt::most::View& m, void*) {
+    if (m.len < 1) return;
+    const long long now = nowMs();
+    if (m.fkt == 0xC04) {
+        if (m.data[0] == 0x01) g_muteKeyAt = g_volKeyAt = now;
+    } else if (m.fkt == 0xC01) {
+        if (m.data[0] == 0x01 || m.data[0] == 0x02) {
+            g_volKeyAt = now;
+            g_volKnobHeld = true;
+            g_volKnobHeldAt = now;
+        } else if (m.data[0] == 0x00 && g_volKnobHeld) {
+            g_volKnobHeld = false;
+            g_volKeyAt = now;
+        }
+    }
 }
 void onVolume(const nbt::most::View& m, void*) {
-    static unsigned long n = 0;
+    static unsigned long n = 0, ignored = 0;
     if (m.len < 5) return;
+    const long long now = nowMs();
     const unsigned level = be16(m.data + 1), kind = m.data[3], max = m.data[4] ? m.data[4] : 100;
     const unsigned type = kind == 0 ? 1 : kind == 0x19 ? 2 : 0x100 + kind;
-    if (level == 0 && nowMs() - g_muteKeyAt < 1000) g_muted = true;
+    if (level == 0 && now - g_muteKeyAt < 1000) g_muted = true;
     else if (level > 0) g_muted = false;
+    // Show the popup only on user volume controls (knob, mute, wheel +/-); ignore unsolicited C08 broadcasts
+    // on source switches or prompt/call transitions, and suppress entertainment reverts during calls.
+    const bool userVol = (now - g_volKeyAt < 350) || (now - g_muteKeyAt < 600) ||
+                         (g_volKnobHeld && now - g_volKnobHeldAt < 10000) ||
+                         (g_volWheelHeld && now - g_volWheelHeldAt < 10000);
+    if (!userVol) {
+        if (++ignored <= 20)
+            printf("[Volume] %u of %u (%02x %02x: ignored, no volume key)\n", level, max, m.data[0], kind);
+        return;
+    }
+    if (kind == 0 && (g_bmwMicBusy || now - g_telVolAt < 1500)) {
+        if (++ignored <= 40)
+            printf("[Volume] %u of %u (%02x %02x: ignored, entertainment during call)\n", level, max, m.data[0], kind);
+        return;
+    }
+    if (kind == 0x19) g_telVolAt = now;
     char line[64], tmp[64];
     const int k = snprintf(line, sizeof(line), "%lu %u %u %d %u\n", ++n, level, max, g_muted ? 1 : 0, type);
     snprintf(tmp, sizeof(tmp), "%s.tmp", kVolumeFile);
@@ -2143,7 +2208,10 @@ void onVolume(const nbt::most::View& m, void*) {
 void tripIfNeeded(nbt::most::Client& most) {
     if (!g_trip || most.state() != nbt::most::kUp) return;
     const long long now = nowMs();
-    if (now >= g_tripNextGet) {
+    // Poll KOMBI (0x0101) only while CarPlay / Android Auto is on screen, the trip overlay is enabled, and the HMI
+    // plugin is up; unconditional MOST Get polling while idle / locked can keep KOMBI and the MOST ring awake.
+    if (now >= g_tripNextGet && aaActive() && access("/fs/ram3/nbt-aa-panel-off", F_OK) != 0 &&
+        access("/fs/ram3/nbt-aa-hmi-down", F_OK) != 0) {
         g_tripNextGet = now + 30000;
         static const uint16_t fkts[] = { 0x509, 0x510, 0x511 };
         for (size_t i = 0; i < 3; ++i) {
@@ -2667,6 +2735,7 @@ List g_cur;
 uint8_t g_nextId = 0x80;
 int g_signal = 0;
 long long g_subscribeAt = 0;    // the next notification request (until the HMI answers)
+int g_subscribeTries = 0;
 struct Call { int st, dir; std::string number, name; };
 Call g_call;
 long long g_callPollMs = 0, g_titlePollMs = 0;
@@ -3005,7 +3074,7 @@ void onLong(nbt::most::Client& most) {
     if (g_cur.kind == kRecents || g_cur.kind == kFavs) { phoneList(g_cur.kind == kRecents); show(most, "long push"); return; }
     if (g_cur.kind == kRing || g_cur.kind == kDial) return;
     if (g_cur.kind == kMenu) { close(most, "long push"); return; }
-    if (!sessionRunning() || !wheelAllowed("WHEEL_LONG")) return;
+    if (!sessionRunning()) return;
     menuList(1);
     show(most, "long push");
 }
@@ -3068,7 +3137,7 @@ void subscribe(nbt::most::Client& most, bool set) {
 }
 
 void step(nbt::most::Client& most) {
-    if (most.state() != nbt::most::kUp) { g_subscribeAt = 0; return; }
+    if (most.state() != nbt::most::kUp) { g_subscribeAt = 0; g_subscribeTries = 0; return; }
     Event q[32];
     int n;
     long long hmi;
@@ -3086,7 +3155,8 @@ void step(nbt::most::Client& most) {
     if (!heard && now >= g_subscribeAt) {
         if (g_subscribeAt) printf("[Cluster] the HMI has not answered the notification request yet: again\n");
         subscribe(most, true);
-        g_subscribeAt = now + kSubscribeMs;
+        // every 10 s for a minute, then once a minute
+        g_subscribeAt = now + (++g_subscribeTries < 6 ? kSubscribeMs : 6 * kSubscribeMs);
     }
     const bool phoneMode = telModeOn() && sessionRunning() && carPlaySession();
     if (now - g_callPollMs >= 150) {
@@ -3163,6 +3233,7 @@ int main(int argc, char** argv) {
     }
     if (strncmp(g_fifo, "/fs/ram3/", 9) || strstr(g_fifo, "..") || seconds < 0) return 2;
     setvbuf(stdout, NULL, _IOLBF, 0);
+    g_stamp = !trace;
     signal(SIGTERM, onSignal);
     signal(SIGINT, onSignal);
     signal(SIGPIPE, SIG_IGN);
@@ -3203,7 +3274,7 @@ int main(int argc, char** argv) {
         g_wheelAuxOnly = wheelKey("NBT_WHEEL_AUX_ONLY", 1) != 0;
     g_listHoldMs = wheelKey("NBT_LIST_HOLD_S", 4) * 1000;
     }
-    if (!trace && (!most.addRoute(0x20, 0x00, 0xC08, 0xC, &onVolume, NULL) || !most.addRoute(0x15, 0x0C, 0xC04, 0xC, &onMuteKey, NULL)))
+    if (!trace && (!most.addRoute(0x20, 0x00, 0xC08, 0xC, &onVolume, NULL) || !most.addRoute(0x15, 0x0C, nbt::most::kAny, 0xC, &onVolKnob, NULL)))
         printf("[Knob] no room for the volume routes\n");
     if (!most.addRoute(0x03, 0x00, 0xC03, 0xC, &onSource, NULL)) printf("[Knob] no room for the audio source route\n");
     if (!trace && !most.addRoute(0xCA, 0x00, nbt::most::kAny, 0xC, &kl::onKombi, NULL))

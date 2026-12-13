@@ -9,6 +9,8 @@ R=/fs/ram3/nbt-aa-native
 LOG=/fs/ram3/nbt-aa-boot.log
 exec >> $LOG 2>&1
 echo "=== boot.sh `date`"
+V=`sed 1q $P/VERSION 2>/dev/null`
+echo "version ${V:-unknown}"
 # CarPlay calls in the car's call audio (docs/CARPLAY.md): at every boot the shim is linked as natp's liba2i_client.so
 # (process manager link, memory only) before the starter launches natp, which waits for the HMI. Guard: a2i-shim.trying
 # is written before the link and removed once natp has run 60 s with the shim; still there at a boot (that boot did not
@@ -122,6 +124,7 @@ if test $MODE != classic; then
 fi
 echo "picture mode $MODE, dpi $DPI"
 cd $R
+export NBT_AA_VERSION="${V:-unknown}"
 NBT_VID_DPI=$DPI NBT_VID_INSETS=0,180,0,0 LD_LIBRARY_PATH=/opt/mm/lib:/opt/mm/lib/cinemo:/lib:/usr/lib ./native_service </dev/null >$R/native.log 2>&1 &
 echo "native_service started pid=$!"
 
@@ -166,7 +169,7 @@ fi
       last="$s"
       echo "`date +%T` $s" >> $L/states.txt
       cp /fs/ram3/nbt-aa-plugin.log /fs/ram3/nbt-aa-boot.log $R/native.log $L/ 2>/dev/null
-      for k in capture decoder hwvideo; do
+      for k in capture decoder hwvideo carplay nbt_decoder; do
         f=`ls -t $R/$k-*.log 2>/dev/null | sed 1q`
         if test -n "$f"; then cp $f $L/$k-last.log; fi
       done

@@ -68,7 +68,11 @@ public:
     // this car's libAppFramework.A.so (2026-11-17): start() = state 0/4 -> 1 + PluginAppHandler::start() (the queue of
     // post()ed runnables is served from then on); the HMI calls it only when the page is first opened.
     bool start();
+    // _ZN3bmw9PluginApp4stopEv: deactivates if active, finalizes, stops PluginAppHandler, waits for its semaphore, and
+    // unregisters from the dispatcher (~PluginApp only calls deactivate() in state 2 and skips stop()).
+    void stop();
     void cdsAddPropertyChangedEventHandler(BasicString<char>&,unsigned,const CdsDelegate&);
+    void cdsRemovePropertyChangedEventHandler(BasicString<char>&);
     // _ZN3bmw9PluginApp11setPropertyEjjRKNS_6ParcelE: component, RHMI property id (1 enabled, 2 selectable, 3 visible,
     // as in BimmerGestalt's RHMIProperty), value
     void setProperty(unsigned,unsigned,const Parcel&);
@@ -79,6 +83,7 @@ private:
 namespace {
 const char* const kRequest="/fs/ram3/nbt-aa-request";
 const char* const kHidden="/fs/ram3/nbt-aa-hidden";
+const char* const kHmiDown="/fs/ram3/nbt-aa-hmi-down";
 const char* const kHideNow="/fs/ram3/nbt-aa-hide-now";
 const char* const kState="/fs/ram3/nbt-aa-state";
 const char* const kLeave="/fs/ram3/nbt-aa-leave";
@@ -571,7 +576,8 @@ bool (*const kGpsFns[kGpsCount])(void*,const bmw::BasicString<unsigned short>&)=
 class CdsSubscribe : public bmw::Runnable {
 public:
     bmw::PluginApp* app;
-    CdsSubscribe():app(0) {}
+    bool registered;
+    CdsSubscribe():app(0),registered(false) {}
     void run() {
         if(!app)return;
         bmw::BasicString<char> g("driving.gear"),p("sensors.PDCStatus"),d("controls.headlights"),c("communication.currentCallInfo");
@@ -595,7 +601,28 @@ public:
             bmw::CdsDelegate dgp={app,kGpsFns[i]};
             app->cdsAddPropertyChangedEventHandler(gp,0,dgp);
         }
+        registered=true;
         plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display, GPS and the trip computer registered",0);
+    }
+    void unsubscribe() {
+        if(!app||!registered)return;
+        registered=false;
+        bmw::BasicString<char> g("driving.gear"),p("sensors.PDCStatus"),d("controls.headlights"),c("communication.currentCallInfo");
+        bmw::BasicString<char> kp("driving.keyPosition"),hd("hmi.display");
+        app->cdsRemovePropertyChangedEventHandler(g);
+        app->cdsRemovePropertyChangedEventHandler(p);
+        app->cdsRemovePropertyChangedEventHandler(d);
+        app->cdsRemovePropertyChangedEventHandler(c);
+        app->cdsRemovePropertyChangedEventHandler(kp);
+        app->cdsRemovePropertyChangedEventHandler(hd);
+        for(int i=0;i<kTrips;++i){
+            bmw::BasicString<char> t(kTripNames[i]);
+            app->cdsRemovePropertyChangedEventHandler(t);
+        }
+        for(int i=0;i<kGpsCount;++i){
+            bmw::BasicString<char> gp(kGpsNames[i]);
+            app->cdsRemovePropertyChangedEventHandler(gp);
+        }
     }
 };
 CdsSubscribe g_cds;
@@ -707,7 +734,7 @@ public:
         if(!g_pdcActive)unlink(kHidden);
         plog(why,running?1:0);
     }
-    // HMI thread, every 500 ms while one of our pages has the focus: status text, the settings' models
+    // HMI thread, every 500 ms while one of our pages has the focus: status text, and settings models while a menu page is focused
     void run() {
         if(stopping||!app){polling=false;return;}
         if(!holdFocused()&&!menuMask){polling=false;return;}
@@ -716,7 +743,7 @@ public:
             bmw::TextID th(holdText(text));app->updateModel(kHoldStatusModel,th);
             shownText=text;
         }
-        showModels(false);
+        if(menuMask)showModels(false);
         app->post(this,500);
     }
     void startPolling(unsigned delay) { if(!polling&&!stopping){polling=true;app->post(this,delay);} }
@@ -1291,8 +1318,9 @@ Entry entry;
 bool created=false;
 bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& p,const bmw::Bundle& c) {
     if(created)return 0;
+    unlink(kHmiDown);
     bmw::PluginApp* app=new bmw::PluginApp(d,bmw::BasicString<char>(name),p,c);
-    entry.app=app;entry.stopping=false;entry.polling=false;entry.checker.e=&entry;entry.checker.pending=false;entry.verifier.e=&entry;entry.verifier.pending=false;
+    entry.app=app;entry.stopping=false;entry.polling=false;entry.checker.e=&entry;entry.checker.pending=false;entry.verifier.e=&entry;entry.verifier.pending=false;entry.keyWatch.e=&entry;
     entry.focusMask=entry.visibleMask=0;
     entry.back.app=app;entry.backAdvanced.app=app;
     entry.target.app=app;entry.target.e=&entry;entry.target.active=false;
@@ -1334,7 +1362,7 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     unlink(kShowRequest);                       // a request left from before this HMI start
     plog("app start at create",app->start()?1:0);
     entry.target.active=true;app->post(&entry.target,5000);   // show requests (Start at boot) before the page is opened
-    g_cds.app=app;app->post(&g_cds,3000);
+    g_cds.registered=false;g_cds.app=app;app->post(&g_cds,3000);
     {
         pthread_attr_t at; pthread_t th;
         pthread_attr_init(&at); pthread_attr_setdetachstate(&at,PTHREAD_CREATE_DETACHED);
@@ -1345,10 +1373,19 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
 }
 void destroy(bmw::IPluginApp* p) {
     if(!created)return;
+    plog("destroy()",0);
     entry.stopping=true;
     touch(kHidden);
-    entry.checker.e=0;entry.verifier.e=0;entry.back.app=0;entry.backAdvanced.app=0;entry.target.app=0;g_sysApp=0;
-    delete reinterpret_cast<bmw::PluginApp*>(p);   // native handler drops the queued runnable (entry is static)
+    touch(kHmiDown);
+    g_cds.unsubscribe();
+    g_cds.app=0;
+    entry.checker.e=0;entry.verifier.e=0;entry.keyWatch.e=0;
+    entry.back.app=0;entry.backAdvanced.app=0;entry.target.active=false;entry.target.app=0;g_sysApp=0;
+    bmw::PluginApp* app=reinterpret_cast<bmw::PluginApp*>(p);
+    // BMW's PluginApp::~PluginApp() only calls deactivate() in state 2 (active) and skips stop(); call stop()
+    // explicitly so PluginAppHandler drains and dispatcher->unregister() always runs (no-op if already stopped).
+    app->stop();
+    delete app;
     entry.app=0;
     created=false;
 }

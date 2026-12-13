@@ -25,7 +25,9 @@ import ipaddress
 import json
 import locale
 import os
+import posixpath
 import queue
+import shlex
 import socket
 import struct
 import sys
@@ -43,6 +45,146 @@ APP_NAME = 'NBT Android Auto Installer'
 DEFAULT_HOST = '169.254.199.99'
 RT_DIR = '/var/opt/hmi/data/rw/NbtAndroidAutoRT'
 PLUGIN_DIR = '/var/opt/hmi/data/rw/Plugins/NbtAndroidAuto'
+
+# Every remote shell command is checked before transmission: commands that modify files may target only paths inside
+# RT_DIR or PLUGIN_DIR, without '.' or '..' components, wildcards, variables, or command substitutions; slay is limited
+# to this project's own binaries. --dry-run sends only read-only commands and logs everything else.
+CHANGES = {'rm', 'rmdir', 'mv', 'cp', 'touch', 'mkdir', 'chmod', 'ln'}
+READS = {'uname', 'test', 'ls', 'cksum', 'cat', 'pidin', 'grep', 'sed', 'true', 'sloginfo', 'tail'}
+OTHERS = {'cd', 'echo', 'slay'}
+OUR_PROGRAMS = {'native_service', 'nbt_cluster'}
+SEPARATORS = {'&&', '||', ';', '(', ')', '|', '&'}
+OPERATOR_CHARS = '();<>|&'
+
+
+def simple_commands(command):
+    """[(words, redirect targets, separator)] split at shell separators; ValueError for unknown operators."""
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    result, words, targets, redirect = [], [], [], None
+    for token in list(lex) + [';']:
+        if token in SEPARATORS:
+            if words or targets:
+                result.append((words, targets, token))
+            words, targets = [], []
+        elif token in ('>', '>>', '>&'):
+            redirect = token
+        elif redirect:
+            if not (redirect == '>&' and (token.isdigit() or token == '-')):
+                targets.append(token)
+            redirect = None
+        elif token and all(c in OPERATOR_CHARS for c in token):
+            raise ValueError('a shell operator the check does not follow: %s' % token)
+        else:
+            words.append(token)
+    return result
+
+
+def live_syntax(command):
+    """Return a reason string for command substitution (` or $( outside single quotes) or quoted operators, or None."""
+    state, start, i = None, 0, 0
+    while i < len(command):
+        c = command[i]
+        if state != "'" and c == '\\':
+            i += 2
+            continue
+        if state != "'" and (c == '`' or command.startswith('$(', i)):
+            return 'a command substitution'
+        if c in '\'"' and state in (None, c):
+            if state and command[start:i] and all(p in OPERATOR_CHARS for p in command[start:i]):
+                return 'a quoted shell operator: %s' % command[start - 1:i + 1]
+            state, start = (None if state else c), i + 1
+        i += 1
+    return None
+
+
+def refused(command, root=''):
+    """Return why command must not be sent, or None if allowed."""
+    allowed = [RT_DIR, PLUGIN_DIR] + ([root + RT_DIR, root + PLUGIN_DIR] if root else [])
+    problem = live_syntax(command)
+    if problem:
+        return problem
+    try:
+        commands = simple_commands(command)
+    except ValueError as exc:
+        return 'cannot read the command (%s)' % exc
+    cwd = None
+
+    def outside(path):
+        if any(c in path for c in '*?[$`~'):
+            return 'a wildcard or variable in %s' % path
+        if not path.startswith('/'):
+            if cwd is None:
+                return 'a relative path without a cd into our folders: %s' % path
+            path = cwd + '/' + path
+        if any(part in ('.', '..') for part in path.split('/')):
+            return "'.' or '..' in %s" % path
+        path = posixpath.normpath(path)
+        if not any(path == a or path.startswith(a + '/') for a in allowed):
+            return 'outside our folders: %s' % path
+        return None
+
+    last = '&&'
+    for words, targets, after in commands:
+        if last != '&&':
+            cwd = None
+        last = after
+        while words and '=' in words[0] and not words[0].startswith('/'):
+            words = words[1:]
+        for target in targets:
+            if target == '/dev/null':
+                continue
+            problem = outside(target)
+            if problem:
+                return 'writes ' + problem
+        if not words:
+            continue
+        verb, args = posixpath.basename(words[0]), [w for w in words[1:] if not w.startswith('-')]
+        if verb not in CHANGES | READS | OTHERS:
+            return 'a program the installer does not run: %s' % verb
+        if verb == 'cd':
+            problem = outside(args[0]) if args else 'cd without a folder'
+            if problem:
+                return problem
+            cwd = posixpath.normpath(args[0] if args[0].startswith('/') else (cwd or '') + '/' + args[0])
+        elif verb in CHANGES:
+            if verb == 'chmod':
+                args = args[1:]
+            if not args:
+                return '%s without a path' % verb
+            for arg in args:
+                if arg == '2':
+                    continue
+                problem = outside(arg)
+                if problem:
+                    return '%s: %s' % (verb, problem)
+        elif verb == 'slay':
+            names = [w for i, w in enumerate(words[1:], 1) if not w.startswith('-') and words[i - 1] != '-s']
+            if not names or any(n not in OUR_PROGRAMS for n in names):
+                return 'slay of a program that is not ours: %s' % ' '.join(words)
+    return None
+
+
+def reads_only(command):
+    """True when every part of command only reads (sent during --dry-run)."""
+    try:
+        commands = simple_commands(command)
+    except ValueError:
+        return False
+    for words, targets, _ in commands:
+        if any(t not in ('/dev/null',) for t in targets):
+            return False
+        if words and posixpath.basename(words[0]) not in READS:
+            return False
+    return True
+
+
+def listing(nbt, folder):
+    """Names in folder, excluding '.' and '..' (QNX ls includes them for root) and any name containing '/'."""
+    code, out, _ = nbt.run("ls '%s'" % folder, check=False)
+    if code != 0:
+        return []
+    return [name for name in out.decode('utf-8', 'replace').split() if name not in ('.', '..') and '/' not in name]
 
 
 def payload_dir():
@@ -196,8 +338,10 @@ class InstallError(Exception):
 # --------------------------------------------------------------------------------------------------------------------
 # SSH access (exec channels only: the NBT's sshd has no reliable SFTP)
 class Nbt:
-    def __init__(self, host, port, user, password=None, key_file=None, log=print):
+    def __init__(self, host, port, user, password=None, key_file=None, log=print, root='', dry_run=False):
         self.log = log
+        self.root = root
+        self.dry_run = dry_run
         self.client = paramiko.SSHClient()
         # Lay users cannot verify host keys; the link is a direct cable to the car. The fingerprint is logged.
         self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -224,6 +368,15 @@ class Nbt:
         self.client.close()
 
     def run(self, command, stdin=b'', timeout=120, check=True):
+        problem = refused(command, self.root)
+        if problem:
+            raise InstallError('Refused (%s): %s' % (problem, command))
+        if self.dry_run and not reads_only(command):
+            self.log('  dry-run: ' + command)
+            return 0, b'', b''
+        return self.execute(command, stdin, timeout, check)
+
+    def execute(self, command, stdin, timeout, check):
         channel = self.client.get_transport().open_session(timeout=20)
         channel.settimeout(timeout)
         channel.exec_command(command)
@@ -239,7 +392,8 @@ class Nbt:
                 out.extend(channel.recv(65536))
             while channel.recv_stderr_ready():
                 err.extend(channel.recv_stderr(65536))
-            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+            if (channel.eof_received or channel.closed) and channel.exit_status_ready() \
+                    and not channel.recv_ready() and not channel.recv_stderr_ready():
                 break
             if time.monotonic() > deadline:
                 channel.close()
@@ -255,10 +409,13 @@ class Nbt:
         """Write data to target atomically: target.tmp, read back, compare, chmod, rename."""
         tmp = target + '.tmp'
         self.run("cat > '%s'" % tmp, stdin=data)
+        if self.dry_run:
+            self.run("chmod %s '%s' && mv '%s' '%s'" % (mode, tmp, tmp, target))
+            return
         _, back, _ = self.run("cat '%s'" % tmp)
         if back != data:
             self.run("rm -f '%s'" % tmp, check=False)
-            raise InstallError('Read-back mismatch: ' + target)
+            raise InstallError('Read-back mismatch: %s (%d of %d bytes back)' % (target, len(back), len(data)))
         self.run("chmod %s '%s' && mv '%s' '%s'" % (mode, tmp, tmp, target))
 
 
@@ -406,7 +563,8 @@ def install(nbt, log, root='', force=False, gateway=''):
             nbt.put((gateway + '\n').encode('ascii'), gateway_file, '644')
             log(tr('gateway_stored') % gateway)
         elif nbt.run("test -s '%s'" % gateway_file, check=False)[0] != 0:
-            gateway = find_gateway(nbt.client.get_transport().getpeername()[0])
+            client = getattr(nbt, 'client', None)
+            gateway = find_gateway(client.get_transport().getpeername()[0]) if client and not nbt.dry_run else None
             if gateway:
                 nbt.put((gateway + '\n').encode('ascii'), gateway_file, '644')
                 log(tr('gateway_found') % gateway)
@@ -440,9 +598,7 @@ def uninstall(nbt, log, root=''):
 def save_logs(nbt, log, target_zip, root=''):
     sources = []
     for directory in (root + RT_DIR + '/logs', root + RT_DIR + '/logs.prev', root + RT_DIR + '/snapshots'):
-        code, out, _ = nbt.run("ls '%s'" % directory, check=False)
-        if code == 0:
-            sources += [directory + '/' + name for name in out.decode('utf-8', 'replace').split()]
+        sources += [directory + '/' + name for name in listing(nbt, directory)]
     sources += ['/fs/ram3/nbt-aa-plugin.log', '/fs/ram3/nbt-aa-boot.log', '/fs/ram3/nbt-aa-state', '/fs/ram3/nbt-cluster.log',
                 '/fs/ram3/nbt-aa-native/native.log',
                 root + RT_DIR + '/VERSION', root + RT_DIR + '/vid.dpi']
@@ -456,6 +612,8 @@ def save_logs(nbt, log, target_zip, root=''):
         _, data, _ = nbt.run('uname -a; ls -l %s %s; pidin 2>&1 | grep -e native_service -e nbt_ -e NmeCmdLine'
                              % (root + RT_DIR, root + PLUGIN_DIR), check=False)
         archive.writestr('overview.txt', data)
+        _, data, _ = nbt.run('sloginfo 2>/dev/null | tail -3000', check=False)
+        archive.writestr('slog.txt', data)
     log('%d files saved: %s' % (count, target_zip))
 
 
@@ -501,7 +659,8 @@ def run_cli(args):
     if paramiko is None:
         sys.exit(tr('no_paramiko'))
     password = None if args.key else getpass.getpass('%s %s@%s: ' % (tr('password'), args.user, args.host))
-    nbt = Nbt(args.host, args.port, args.user, password=password, key_file=args.key)
+    nbt = Nbt(args.host, args.port, args.user, password=password, key_file=args.key,
+              log=print, root=args.root, dry_run=args.dry_run)
     try:
         if args.cli == 'logs':
             save_logs(nbt, print, args.output or 'nbt-aa-logs-%s.zip' % time.strftime('%Y%m%d-%H%M%S'),
@@ -660,6 +819,7 @@ def main():
     parser.add_argument('--user', default='root')
     parser.add_argument('--output', help='logs: target zip file')
     parser.add_argument('--force', action='store_true', help='install: write every file, also the unchanged ones')
+    parser.add_argument('--dry-run', action='store_true', help='send only read-only commands; print modifying commands')
     parser.add_argument('--gateway', default='', help='install: IP address of the car\'s gateway for "Restart system" '
                                                       '(default: searched)')
     parser.add_argument('--lang', choices=['zh', 'en', 'de'], help='override UI language (default: auto)')
