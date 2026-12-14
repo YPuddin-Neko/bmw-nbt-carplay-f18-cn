@@ -13,7 +13,8 @@
 //   - MENU / MEDIA / NAV / COM / MAP / OPTION leave the page the iDrive way: the picture hides, the session keeps running
 //     in the background; the entry or a long BACK brings it back at once.
 //   - top-right iDrive StatusBar: registers a clean-room 40x51 CarPlay icon via raImageModel 937 and calls
-//     CHmiStatusBarService::setEntertainmentSource("CarPlay", &handle, true) while CarPlay is active on our audio source.
+//     CHmiStatusBarService::setEntertainmentSource(" ", &handle, true) while CarPlay is active on our audio source
+//     (icon-only display; "" restores BMW's saved local source).
 //   - "Reboot" (Advanced; page 33 asks, Yes leads to the inert page 34, No back to 42): reboots the head unit with nbt_reset
 //     (UDS 11 01 through the gateway).
 // Loop guard: at most 10 hold events per minute.
@@ -1544,8 +1545,9 @@ static bool sbInvoke(const char* label,uint32_t handle) {
 static bool sbResolve() {
     static procfs_mapinfo info[2048];
     static SbMap maps[1024];
-    const int n=sbMaps(info,2048,maps,1024);
-    if(!n)return false;
+    static int nmaps=0;
+    nmaps=sbMaps(info,2048,maps,1024);
+    if(!nmaps)return false;
     unsigned long sbTi=0, sbVt=0, sbSvc=0, sbFn=0;
     unsigned long imgTi=0, imgVt=0, imgSubVt=0;
     int sbSlot=-1, imgBaseOff=0;
@@ -1553,15 +1555,15 @@ static bool sbResolve() {
     struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
     sigaction(SIGSEGV,&sa,&old);
     if(sigsetjmp(g_sbJump,1)==0){
-        sbVt=sbFindPrimaryVtable(maps,n,"20CHmiStatusBarService",&sbTi);
+        sbVt=sbFindPrimaryVtable(maps,nmaps,"20CHmiStatusBarService",&sbTi);
         if(sbVt&&sbTi){
-            sbFn=sbFindSetEntFn(maps,n,sbVt,&sbSlot);
-            sbSvc=sbFindStatusBarObj(maps,n,sbVt,sbTi);
+            sbFn=sbFindSetEntFn(maps,nmaps,sbVt,&sbSlot);
+            sbSvc=sbFindStatusBarObj(maps,nmaps,sbVt,sbTi);
         }
-        imgVt=sbFindPrimaryVtable(maps,n,"20CRemoteAppImageModel",&imgTi);
+        imgVt=sbFindPrimaryVtable(maps,nmaps,"20CRemoteAppImageModel",&imgTi);
         if(imgVt&&imgTi){
-            imgSubVt=sbFindSecondaryVtable(maps,n,imgTi,&imgBaseOff);
-            iconHandle=sbFindDynamicIconHandle(maps,n,imgVt,imgSubVt,imgBaseOff,kStatusIconModel);
+            imgSubVt=sbFindSecondaryVtable(maps,nmaps,imgTi,&imgBaseOff);
+            iconHandle=sbFindDynamicIconHandle(maps,nmaps,imgVt,imgSubVt,imgBaseOff,kStatusIconModel);
         }
     } else {
         plog("statusbar: fault during discovery",0);
@@ -1604,15 +1606,18 @@ static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
         }
     }
     if(!g_sbReady)return;
+    // Pass a single space (" ", size=1) rather than "" so CHmiStatusBarService::setEntertainmentSource(..., isRemote=true)
+    // keeps remote mode active and renders only our CarPlay icon in the top-right statusbar without text (size==0
+    // instructs HmiMain3D to clear remote mode and restore BMW's saved local source).
     if(wantCarPlay&&!g_sbApplied){
-        if(sbInvoke("CarPlay",g_sbIconHandle)){
+        if(sbInvoke(" ",g_sbIconHandle)){
             g_sbApplied=true;
             g_sbReassertAtMs=now+1500;
-            plog("statusbar: set CarPlay source and icon",1);
+            plog("statusbar: set CarPlay icon",1);
         }
     } else if(wantCarPlay&&g_sbApplied&&g_sbReassertAtMs&&now>=g_sbReassertAtMs){
         g_sbReassertAtMs=0;
-        sbInvoke("CarPlay",g_sbIconHandle);
+        sbInvoke(" ",g_sbIconHandle);
     } else if(!wantCarPlay&&g_sbApplied){
         sbInvoke("",0);
         g_sbApplied=false;
