@@ -395,6 +395,7 @@ int main(int argc, char** argv)
     const unsigned n = sizeof(runs) / sizeof(runs[0]);
     g_opt.state_dir = LOC_RAM "/kept";
     setenv("NBT_CAR_GPS", "1", 1);
+    setenv("NBT_CAR_SPD", "1", 1);
     if (argc > 1) {
         const int i = atoi(argv[1]);
         g_ms += i * 10000000LL;

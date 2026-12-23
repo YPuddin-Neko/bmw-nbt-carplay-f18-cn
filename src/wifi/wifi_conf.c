@@ -13,8 +13,14 @@
 void wifi_conf_defaults(struct wifi_conf* c)
 {
     memset(c, 0, sizeof(*c));
-    snprintf(c->country, sizeof(c->country), "DE");
+    snprintf(c->country, sizeof(c->country), "CN");
     c->channel = WIFI_DEFAULT_CHANNEL;
+}
+
+static int is_5ghz_channel(long ch)
+{
+    return ch == 36 || ch == 40 || ch == 44 || ch == 48 || ch == 149 || ch == 153 || ch == 157 || ch == 161 ||
+           ch == 165;
 }
 
 void wifi_ssid_auto(struct wifi_conf* c, const char* vin7)
@@ -96,8 +102,8 @@ int wifi_conf_parse(const char* text, struct wifi_conf* c, char* err, unsigned e
         } else if (!strcmp(key, "channel")) {
             char* end = 0;
             const long ch = strcmp(val, "auto") ? strtol(val, &end, 10) : WIFI_DEFAULT_CHANNEL;
-            if ((end && *end) || !(ch == 36 || (ch >= 1 && ch <= 13))) {
-                snprintf(err, err_size, "line %u: channel: auto, 36 or 1..13", line);
+            if ((end && *end) || !(is_5ghz_channel(ch) || (ch >= 1 && ch <= 13))) {
+                snprintf(err, err_size, "line %u: channel: auto, 36/40/44/48/149/153/157/161/165 or 1..13", line);
                 return -1;
             }
             c->channel = (unsigned)ch;

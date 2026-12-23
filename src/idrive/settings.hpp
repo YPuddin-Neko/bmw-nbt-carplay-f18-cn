@@ -72,6 +72,7 @@ enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlag500mA, kFlagMini, kFlagCarGps,
+            kFlagCarSpd, kFlagCompact, kFlagStatusBarOff,
             kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
@@ -79,7 +80,8 @@ const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start"
                                      "tel-to-carplay","favourites-first","nav-to-phone","resume-off",
                                      "voice-off","media-to-phone","session-logs","resume-back",
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","carplay.500ma",
-                                     "mini-screen","car-gps-on","web-server","push-long-home",
+                                     "mini-screen","car-gps-on","carplay.spd","carplay.compact","statusbar-icon.off",
+                                     "web-server","push-long-home",
                                      "decoder.panelpage2","touchpad","ssh-server"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
 // 2026-12-21 (owner: devices are chosen one by one, the cluster's options are automatic) also gate-on ("Connect
@@ -89,7 +91,8 @@ const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start"
 const char* const kOldFlags[]={"anamorph","center800","classic","decoder.hw","start-at-boot.off","nav-off","maintain-bt-off",
                                "call-to-carplay","carplay.480","audio-resample","wifi-onboard.off",
                                "gate-on","wifi.off","wifi-onboard.on","bmw-to-fav8","hud-lanes","hud.on","hud-modern-3d",
-                               "hud-top-mode","nav-street-name","decoder.screennav","wifi-aa","resume-back-off"};
+                               "hud-top-mode","nav-street-name","decoder.screennav","wifi-aa","resume-back-off",
+                               "carplay.prompt-boost"};
 static inline void pkgPath(const char* name,char* out,size_t size) { snprintf(out,size,"%s%s%s",g_top,kPkgDir,name); }
 // a flag is its file; two of them say it in the file: decoder.panelsize "full" (the large overlay), decoder.speedlimit
 // "both" (the sign in the cluster and the HUD; any content counts as on, as its readers take it)
@@ -121,23 +124,23 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {903,904,kFlagResumeOff,false},{906,907,kFlagVoiceOff,false},{909,910,kFlagTouchpad,true},
                     {1092,1093,kFlagSessionLogs,true},{1108,1109,kFlagResumeBack,true},
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
-                    {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
+                    {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},{3011,3012,kFlagCarSpd,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4407,4408,kFlagAltOverlay,true},{4481,4482,kFlagCompact,true},{4484,4485,kFlagStatusBarOff,false}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
-const Forward kForwards[]={{kFlagMediaPhone,"MEDIA button","Opens current music app"},
-                           {kFlagTelCp,"TEL button","Opens the phone's dialer app when no phone in iDrive"},
-                           {kFlagNavPhone,"NAV button","Opens current navigation app"},
-                           {kFlagPushHome,"Controller long press","Opens home screen in CarPlay / Android Auto"}};
+const Forward kForwards[]={{kFlagMediaPhone,"MEDIA 键","打开 CarPlay 正在播放的音乐应用"},
+                           {kFlagTelCp,"TEL 键","原车未连接蓝牙电话时打开 iPhone 拨号"},
+                           {kFlagNavPhone,"NAV 键","打开 CarPlay 当前导航应用"},
+                           {kFlagPushHome,"旋钮长按","返回 CarPlay 主界面"}};
 const int kForwardCount=sizeof(kForwards)/sizeof(kForwards[0]);
 const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=4172;
 // rows greyed out while another flag is there (set) or not (!set): "Phone button shows Favourites first" while the
 // telephone is always kept (the CarPlay-only call mode only), "Show speed limit" while the directions are off, Dead
-// reckoning without the car's GPS
+// reckoning without car wheel speed
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
-const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarSpd,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it
@@ -151,61 +154,64 @@ const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 struct Choice { const char* file; const char* name; int n, def; unsigned base, page; bool stays;
                 const char* const* values; const char* const* shown; const char* const* titles; const char* const* about; };
 const char* const kOpenValues[]={"never","startup","always"};      // nbt_knob (openMode)
-const char* const kOpenShown[]={"Never","Only at startup","Always"};
-const char* const kOpenAbout[]={"Session is never brought to front after starting",
-                                "Bring session to front only at iDrive startup",
-                                "Brings session to front as soon as it starts at all times"};
+const char* const kOpenShown[]={"从不","仅开机时","始终"};
+const char* const kOpenAbout[]={"连接后不会自动切换至 CarPlay 界面",
+                                "仅在车机启动首次连接时切换至前台",
+                                "每次连接时立即切换至 CarPlay 界面"};
 const char* const kGainValues[]={"-24","-21","-18","-15","-12","-9","-6","-3","0","3","6","9","12","15","18","21","24"}; // dB
+const char* const kPromptGainValues[]={"-12","-10","-8","-6","-4","-2","0","2","4","6","8","10","12"}; // dB
 const char* const kSideValues[]={"auto","left","right"};           // native_service (drive_side)
-const char* const kSideShown[]={"Automatic","Left-hand","Right-hand"};
-const char* const kSideTitles[]={"Automatic","Left-hand drive","Right-hand drive"};
-const char* const kSideAbout[]={"Adjusts image based on steering wheel positioning","Driver sits on the left",
-                                "Driver sits on the right"};
+const char* const kSideShown[]={"自动","左舵","右舵"};
+const char* const kSideTitles[]={"自动识别","左舵（左侧驾驶）","右舵（右侧驾驶）"};
+const char* const kSideAbout[]={"根据车辆方向盘位置自动适配界面布局","主驾驶位在车辆左侧（中国大陆/欧美）",
+                                "主驾驶位在车辆右侧（港澳/英日）"};
 const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
-const char* const kSchemeShown[]={"Automatic","Always Light","Always Dark"};
-const char* const kSchemeAbout[]={"Suggests dark mode when the headlights are on","Suggests light mode at all times",
-                                  "Suggests dark mode at all times"};
+const char* const kSchemeShown[]={"自动","始终浅色","始终深色"};
+const char* const kSchemeAbout[]={"根据原车大灯开关自动切换浅色或深色","始终使用浅色外观",
+                                  "始终使用深色外观"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
-const char* const kAudioSourceShown[]={"Automatic","Legacy"};
-const char* const kAudioSourceAbout[]={"Override Online Entertainment (F3)","Override Rear-seat Entertainment (F6)"};
+const char* const kAudioSourceShown[]={"自动","兼容模式"};
+const char* const kAudioSourceTitles[]={"自动（在线娱乐 F3）","兼容模式（后排娱乐 F6）"};
+const char* const kAudioSourceAbout[]={"通过在线娱乐通道 (F3) 播放音频","通过后排娱乐通道 (F6) 播放，适用于 F3 无声车辆"};
 const char* const kVolumeValues[]={"bmw","compact","off"};         // nbt_decoder: the volume popup
-const char* const kVolumeShown[]={"Regular","Compact","Disabled"};
-const char* const kVolumeAbout[]={"Displays a BMW-like overlay over the image","Displays a compact overlay at the top of the image",
-                                  "Does not show any overlay on the image"};
+const char* const kVolumeShown[]={"原厂样式","顶部精简","关闭"};
+const char* const kVolumeAbout[]={"显示宝马原厂风格音量浮层","在屏幕顶部显示精简音量条",
+                                  "不显示音量浮层"};
 const char* const kLayoutValues[]={"full","split","mini"};         // native_service, nbt_carplay, nbt_decoder
-const char* const kLayoutShown[]={"Full screen","Split screen","MINI"};
-const char* const kLayoutAbout[]={"1280x480, session's image covers entire display",
-                                  "800x480, leaves room on the right for iDrive split screen",
-                                  "Session's image leaves the rounded edges free"};
+const char* const kLayoutShown[]={"全屏显示","分屏显示","MINI 适配"};
+const char* const kLayoutAbout[]={"1280x480 全屏铺满整个中控屏",
+                                  "800x480 居左显示，右侧留给原车分屏",
+                                  "适配圆角屏幕边界"};
 const char* const kBtValues[]={"auto","always"};                   // boot.sh (maintain-bt-on)
-const char* const kBtShown[]={"Automatic","Always"};
-const char* const kBtAbout[]={"Maintains connection only for Android Auto sessions","Maintains connection for both CarPlay and Android Auto"};
+const char* const kBtShown[]={"自动","始终保持"};
+const char* const kBtTitles[]={"自动（仅 CarPlay 通话）","始终保持原车蓝牙"};
+const char* const kBtAbout[]={"CarPlay 运行时通过 CarPlay 接听电话","始终保持与原车蓝牙电话连接"};
 const char* const kOverlayValues[]={"trip","vehicle","all","none"}; // nbt_decoder's box, as nbt_knob's overlaySet()
-const char* const kOverlayShown[]={"Trip","Vehicle","All","None"};
-const char* const kOverlayTitles[]={"Trip computer","Vehicle information","All of the above","None"};
-const char* const kOverlayAbout[]={"Shows start time, duration, distance, average consumption and average speed",
-                                   "Shows range, fuel level, consumption, temperatures and battery voltage",
-                                   "Shows all data above in a larger box","Do not overlay any information over the stream"};
-const char* const kBmwValues[]={"back","menu","fav8","none"};      // nbt_knob: the car's icon in CarPlay / Android Auto
-const char* const kBmwShown[]={"Send BACK","Send MENU","Shortcut 8","Do nothing"};
-const char* const kBmwTitles[]={"Send BACK","Send MENU","Trigger shortcut 8","Do nothing"};
-const char* const kBmwAbout[]={"Go back to the previous screen in iDrive","Opens iDrive's main menu",
-                               "Press button 8 on the user programmable row",
-                               "The session will remain on screen"};
-const Choice kChoices[]={{"open-on-connect","Bring session to front",3,1,4000,46,false,kOpenValues,kOpenShown,kOpenShown,kOpenAbout},
-                         {"drive-side","Driver side",3,0,4020,48,false,kSideValues,kSideShown,kSideTitles,kSideAbout},
-                         {"color-scheme","Suggested Appearance",3,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeShown,kSchemeAbout},
-                         {"audio-source","Playback method",2,0,4060,57,false,kAudioSourceValues,kAudioSourceShown,kAudioSourceShown,kAudioSourceAbout},
-                         {"decoder.volpill","Show volume changes",3,0,4080,64,false,kVolumeValues,kVolumeShown,kVolumeShown,kVolumeAbout},
-                         {"mini-screen","Layout",3,0,4100,69,false,kLayoutValues,kLayoutShown,kLayoutShown,kLayoutAbout},
-                         {"maintain-bt-on","Keep phone connected",2,0,4120,72,false,kBtValues,kBtShown,kBtShown,kBtAbout},
-                         {"panel-at-start","Overlay",4,3,4140,74,false,kOverlayValues,kOverlayShown,kOverlayTitles,kOverlayAbout},
-                         {"bmw-app","BMW app should",4,0,4160,76,false,kBmwValues,kBmwShown,kBmwTitles,kBmwAbout}};
+const char* const kOverlayShown[]={"行程","车辆","全部","关闭"};
+const char* const kOverlayTitles[]={"行程电脑","车辆状态","全部显示","关闭"};
+const char* const kOverlayAbout[]={"显示出发时间、用时、里程、平均油耗与均速",
+                                   "显示续航、油量、瞬时油耗、水温油温与电瓶电压",
+                                   "在较大卡片中同时显示行程与车辆状态","不在 CarPlay 画面上叠加行车信息"};
+const char* const kBmwValues[]={"back","menu","fav8","none"};      // nbt_knob: the car's icon in CarPlay
+const char* const kBmwShown[]={"返回上页","打开主菜单","快捷键 8","无动作"};
+const char* const kBmwTitles[]={"返回原车上一页","打开 iDrive 主菜单","触发收藏快捷键 8","保持当前界面"};
+const char* const kBmwAbout[]={"返回进入 CarPlay 前的 iDrive 界面","打开 iDrive 主菜单",
+                               "触发中控面板数字快捷键 8",
+                               "不做跳转，继续停留在 CarPlay 画面"};
+const Choice kChoices[]={{"open-on-connect","连接时自动切到前台",3,1,4000,46,false,kOpenValues,kOpenShown,kOpenShown,kOpenAbout},
+                         {"drive-side","驾驶位方向",3,0,4020,48,false,kSideValues,kSideShown,kSideTitles,kSideAbout},
+                         {"color-scheme","外观模式",3,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeShown,kSchemeAbout},
+                         {"audio-source","音频输出通道",2,0,4060,57,false,kAudioSourceValues,kAudioSourceShown,kAudioSourceTitles,kAudioSourceAbout},
+                         {"decoder.volpill","音量条样式",3,0,4080,64,false,kVolumeValues,kVolumeShown,kVolumeShown,kVolumeAbout},
+                         {"mini-screen","画面比例",3,0,4100,69,false,kLayoutValues,kLayoutShown,kLayoutShown,kLayoutAbout},
+                         {"maintain-bt-on","保持原车蓝牙电话",2,0,4120,72,false,kBtValues,kBtShown,kBtTitles,kBtAbout},
+                         {"panel-at-start","行车信息悬浮窗",4,3,4140,74,false,kOverlayValues,kOverlayShown,kOverlayTitles,kOverlayAbout},
+                         {"bmw-app","CarPlay 中 BMW 图标",4,0,4160,76,false,kBmwValues,kBmwShown,kBmwTitles,kBmwAbout}};
 const int kChoiceCount=sizeof(kChoices)/sizeof(kChoices[0]);
 // "Overlay" opens page 74, whose first row (a name and its value, as the rows above) opens the options' page 78;
 // ids as a row's from its base
 const unsigned kOverlayRow=4150, kOverlayPage=78;
-const char* const kOverlayRowName="Overlay the following info";
+const char* const kOverlayRowName="悬浮窗显示内容";
 static inline unsigned choiceList(const Choice& c) { return c.base+7; }
 static inline unsigned choiceListModel(const Choice& c) { return c.base+8; }
 static inline unsigned choiceListAction(const Choice& c) { return c.base+9; }
@@ -232,10 +238,14 @@ const int kAudioSourceChoice=3, kVolumeChoice=4, kLayoutChoice=5, kBtChoice=6, k
 // on every rotary step so the plugin writes kGainLive in RAM (polled every 50 ms by cp_audio / aa_media_out) and
 // updates text model 932 ("Audio gain: +3 dB", texts 175 .. 191) in real time; raAction 931 commits audio-gain on
 // flash (none for 0 dB) and removes kGainLive. As a Choice for choiceGet / choiceSet, without actions or option models.
-const Choice kGain={"audio-gain","Audio gain",17,8,0,0,false,kGainValues,0,0,0};
+const Choice kGain={"audio-gain","主音频增益",17,8,0,0,false,kGainValues,0,0,0};
 const unsigned kGainAction=931, kGainChangeAction=1111, kGainModel=933, kGainTextModel=932, kGainText=175;
 const int kGainMin=-24, kGainStep=3;
 const char* const kGainLive="/fs/ram3/nbt-aa-gain";
+const Choice kPromptGain={"prompt-gain","导航播报音量",13,6,0,0,false,kPromptGainValues,0,0,0};
+const unsigned kPromptGainAction=941, kPromptGainChangeAction=944, kPromptGainModel=943, kPromptGainTextModel=942, kPromptGainText=310;
+const int kPromptGainMin=-12, kPromptGainStep=2;
+const char* const kPromptGainLive="/fs/ram3/nbt-aa-prompt-gain";
 // "Android Auto DPI" (Developer Options, user 2026-12-08; named so it is clear what it does): a gauge (component 1104) as
 // Audio gain's, for Android Auto's DPI (the size of the phone's interface). Android Auto only (user 2026-12-08):
 // CarPlay takes no DPI, only the screen's physical size, and ChairPlay found on iOS 18.6 that 100 or 400 mm wide draw
@@ -276,7 +286,13 @@ static inline int choiceGet(const Choice& c) {
     if(&c==&kChoices[kBtChoice])return flagSet(kFlagBtOn)?1:0;
     if(&c==&kChoices[kOverlayChoice])return !flagSet(kFlagPanelAuto)?3:flagSet(kFlagLarge)?2:flagSet(kFlagPanelPage2)?1:0;
     char b[16]={0};const int fd=open(path,O_RDONLY);
-    if(fd<0)return c.def;
+    if(fd<0){
+        if(&c==&kPromptGain){
+            char leg[128];pkgPath("carplay.prompt-boost",leg,sizeof(leg));
+            if(access(leg,F_OK)==0)return 7;   // legacy +2 dB boost flag
+        }
+        return c.def;
+    }
     if(read(fd,b,sizeof(b)-1)<0)b[0]=0;
     close(fd);
     for(int i=0;i<c.n;++i){const size_t l=strlen(c.values[i]);if(!strncmp(b,c.values[i],l)&&(b[l]=='\n'||b[l]==0||b[l]=='\r'))return i;}
@@ -306,6 +322,10 @@ static inline void choiceSet(const Choice& c,int i) {
         flagWrite(kFlagNoVolume,i==2);
         if(i!=1){unlink(path);return;}
     }
+    if(&c==&kPromptGain){
+        char leg[128];pkgPath("carplay.prompt-boost",leg,sizeof(leg));
+        unlink(leg);
+    }
     if(i==c.def){unlink(path);return;}
     const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd<0)return;
@@ -318,6 +338,15 @@ static inline void writeGainLive(int i) {
     const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd<0)return;
     char b[16];const int n=snprintf(b,sizeof(b),"%s\n",kGain.values[i]);
+    if(write(fd,b,(size_t)n)!=n){}
+    close(fd);
+    rename(tmp,live);
+}
+static inline void writePromptGainLive(int i) {
+    char live[160],tmp[168];snprintf(live,sizeof(live),"%s%s",g_top,kPromptGainLive);snprintf(tmp,sizeof(tmp),"%s.tmp",live);
+    const int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return;
+    char b[16];const int n=snprintf(b,sizeof(b),"%s\n",kPromptGain.values[i]);
     if(write(fd,b,(size_t)n)!=n){}
     close(fd);
     rename(tmp,live);
@@ -367,19 +396,20 @@ static inline bool resetAll() {
     for(int c=0;c<kChoiceCount;++c){pkgPath(kChoices[c].file,path,sizeof(path));unlink(path);}
     pkgPath(kGain.file,path,sizeof(path));unlink(path);
     ramFile(kGainLive,false);
+    pkgPath(kPromptGain.file,path,sizeof(path));unlink(path);
+    ramFile(kPromptGainLive,false);
     const Choice dpi=dpiChoice();
     const int before=choiceGet(dpi);
     pkgPath(kDpi.file,path,sizeof(path));unlink(path);
     return before!=dpi.def;
 }
-// About's line of slot 'a' / 'b'; running: the slot in use or 0. "(in use, srm)": loaded through the SRM part
-// (user 2026-12-22)
+// About's line of slot 'a' / 'b'; running: the slot in use or 0.
 static inline void slotLine(char s,char running,char* line,size_t size) {
     char v[64];slotVersion(s,v,sizeof(v));
     bool srm=false;
     if(s==running){const int fd=openRam(kSlotSrm);if(fd>=0){srm=true;close(fd);}}
-    if(!slotHas(s,kSlotMain))snprintf(line,size,"Slot %c: empty",s-'a'+'A');
-    else snprintf(line,size,"Slot %c: %s%s",s-'a'+'A',v[0]?v:"no version file",s==running?srm?" (in use, srm)":" (in use)":slotHas(s,kSlotMark)?" (broken)":"");
+    if(!slotHas(s,kSlotMain))snprintf(line,size,"槽位 %c：空",s-'a'+'A');
+    else snprintf(line,size,"槽位 %c：%s%s",s-'a'+'A',v[0]?v:"无版本信息",s==running?srm?"（当前使用，SRM）":"（当前使用）":slotHas(s,kSlotMark)?"（异常）":"");
 }
 static inline char slotOther(char running) { return running=='a'?'b':running=='b'?'a':slotSelected(); }   // About's button offers it
 // Logging's grey lines; false: they are hidden
@@ -391,15 +421,15 @@ static inline bool loggingLines(char line[4][96]) {
     logCount(dir,&sessions,&bytes);
     pkgPath("logs.prev",dir,sizeof(dir));
     logCount(dir,&sessions,&bytes);
-    snprintf(line[0],96,"%s",on&&active?"Logging since the last start":on?"Logging starts after a reboot":"Logging stops after a reboot");
-    snprintf(line[1],96,"Sessions logged: %d",sessions);
-    snprintf(line[2],96,"Space used: %.1f MB of %lld MB",bytes/1048576.0,kLogLimit/1048576);
+    snprintf(line[0],96,"%s",on&&active?"本次启动以来正在记录日志":on?"重启主机后开始记录日志":"重启主机后停止记录日志");
+    snprintf(line[1],96,"已记录会话：%d 次",sessions);
+    snprintf(line[2],96,"已占空间：%.1f MB / %lld MB",bytes/1048576.0,kLogLimit/1048576);
     struct statvfs fs;
     pkgPath("",dir,sizeof(dir));
     if(statvfs(dir,&fs)==0){
         const double unit=fs.f_frsize?(double)fs.f_frsize:(double)fs.f_bsize;
-        snprintf(line[3],96,"Storage: %.0f MB free of %.0f MB",fs.f_bavail*unit/1048576.0,fs.f_blocks*unit/1048576.0);
-    } else snprintf(line[3],96,"Storage: size not known");
+        snprintf(line[3],96,"可用存储：%.0f MB / 总计 %.0f MB",fs.f_bavail*unit/1048576.0,fs.f_blocks*unit/1048576.0);
+    } else snprintf(line[3],96,"可用存储：未知");
     return on||active;
 }
 

@@ -287,10 +287,12 @@ int bt_head_unit_address(unsigned char m[6]);            /* BMW's bdaddr.txt (or
 
 /* ---- cp_loc_feed.c: the car's position for the iPhone (NBT_CAR_GPS=1; docs/CARPLAY.md, "The car's GPS") ---- */
 
-void location_start(void);                               /* reads the switch; off: every call below does nothing */
+void location_start(void);                               /* reads NBT_CAR_GPS / NBT_CAR_SPD; both off: no-op */
 void location_end(void);
 void location_poll(void);                                /* the car's files, every 200 ms at most */
 int location_enabled(void);
+int location_gps_enabled(void);
+int location_spd_enabled(void);
 int location_offers(void);                               /* LOC_PASCD | LOC_PAGCD: what the car gives right now */
 void location_request(struct loc_link* k, unsigned kinds);
 int location_wait(const struct loc_link* k, int max_ms); /* ms to this link's next sentence, at most max_ms */

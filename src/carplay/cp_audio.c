@@ -55,30 +55,33 @@ static int g_rate = 48000;
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
 #define PROMPT_READY "/fs/ram3/nbt-aa-prompt-ready"
 #define PROMPT_MUTE_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/prompts-mute"
+#define PROMPT_GAIN_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/prompt-gain"
+#define PROMPT_GAIN_LIVE "/fs/ram3/nbt-aa-prompt-gain"
 #define PROMPT_BOOST_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.prompt-boost"
 
-static int g_prompt_boost_on;
-static long long g_prompt_boost_checked;
+/* Independent navigation prompt volume (-12 .. +12 dB in 2 dB steps; 10^(dB/20) * 4096). */
+static const int k_prompt_gain_q12[13] = {
+    1029, 1295, 1631, 2053, 2584, 3254, 4096,
+    5157, 6492, 8173, 10289, 12953, 16306
+};
+static volatile int g_prompt_gain_q12 = 4096;
 
-static int prompt_boost_active(void)
+static int scale_prompt_sample(int s, int q12)
 {
-    const long long now = ms_now();
-    if (now - g_prompt_boost_checked >= 1000) {
-        g_prompt_boost_checked = now;
-        g_prompt_boost_on = access(PROMPT_BOOST_FILE, F_OK) == 0;
+    long long v;
+    if (q12 == 4096)
+        return s;
+    v = ((long long)s * q12 + (s >= 0 ? 2048 : -2048)) / 4096;
+    if (v > 24000) {
+        v = 24000 + (v - 24000) / 3;
+        if (v > 31500)
+            v = 31500;
+    } else if (v < -24000) {
+        v = -24000 + (v + 24000) / 3;
+        if (v < -31500)
+            v = -31500;
     }
-    return g_prompt_boost_on;
-}
-
-static int boost_prompt_sample(int s)
-{
-    /* +2.0 dB (~1.2589x = 322/256) with soft-knee protection above 24000 */
-    int v = (s * 322 + (s >= 0 ? 128 : -128)) / 256;
-    if (v > 24000)
-        v = 24000 + (v - 24000) / 2;
-    else if (v < -24000)
-        v = -24000 + (v + 24000) / 2;
-    return v;
+    return (int)v;
 }
 
 int a2i_load(struct a2i* a)
@@ -1293,8 +1296,9 @@ static void lim_process(struct gain_lim* lim, int* l, int* r, int gain_q12)
 /* every 50 ms from nbt_carplay's watch thread: checks RAM live-scroll override first, falls back to flash every 1 s */
 void audio_gain_poll(void)
 {
-    static long long next_live, next_flash;
+    static long long next_live, next_flash, next_pflash;
     static int last = 4096, was_live = 0;
+    static int plast = 4096, pwas_live = 0;
     const long long now = ms_now();
     char b[16];
     int n, g = 4096, db = 0, have = 0;
@@ -1312,28 +1316,61 @@ void audio_gain_poll(void)
         n = file_read(GAIN_FILE, b, sizeof(b) - 1);
         have = 1;
     }
-    if (!have)
-        return;
+    if (have) {
+        if (n > 0) {
+            b[n] = 0;
+            db = atoi(b);
+            if (db < -24)
+                db = -24;
+            if (db > 24)
+                db = 24;
+            g = k_gain_q12[(db + 25) / 3];
+        }
+        if (g != last) {
+            say("audio: level x%.2f (%d dB in the settings)", g / 4096.0, n > 0 ? db : 0);
+            last = g;
+        }
+        g_gain_q12 = g;
+    }
+    have = 0;
+    g = 4096;
+    db = 0;
+    n = file_read(PROMPT_GAIN_LIVE, b, sizeof(b) - 1);
     if (n > 0) {
-        b[n] = 0;
-        db = atoi(b);
-        if (db < -24)
-            db = -24;
-        if (db > 24)
-            db = 24;
-        g = k_gain_q12[(db + 25) / 3];
+        pwas_live = 1;
+        have = 1;
+    } else if (pwas_live || now >= next_pflash) {
+        pwas_live = 0;
+        next_pflash = now + 1000;
+        n = file_read(PROMPT_GAIN_FILE, b, sizeof(b) - 1);
+        have = 1;
     }
-    if (g != last) {
-        say("audio: level x%.2f (%d dB in the settings)", g / 4096.0, n > 0 ? db : 0);
-        last = g;
+    if (have) {
+        if (n > 0) {
+            b[n] = 0;
+            db = atoi(b);
+            if (db < -12)
+                db = -12;
+            if (db > 12)
+                db = 12;
+            g = k_prompt_gain_q12[(db + 13) / 2];
+        } else if (access(PROMPT_BOOST_FILE, F_OK) == 0) {
+            db = 2;
+            g = k_prompt_gain_q12[7];   /* legacy +2 dB boost */
+        }
+        if (g != plast) {
+            say("audio: prompt level x%.2f (%+d dB)", g / 4096.0, db);
+            plast = g;
+        }
+        g_prompt_gain_q12 = g;
     }
-    g_gain_q12 = g;
 }
 
 static void mix_main(short* o, unsigned frames)
 {
     unsigned i;
     const int gain = g_gain_q12;
+    const int pgain = g_prompt_gain_q12;
     pthread_mutex_lock(&g_m);
     for (i = 0; i < frames; ++i) {
         int ml = 0, mr = 0, pl = 0, pr = 0, l, r;
@@ -1371,18 +1408,14 @@ static void mix_main(short* o, unsigned frames)
             g_m_tail_l = g_m_last_l;
             g_m_tail_r = g_m_last_r;
         }
+        if (p && pgain != 4096) {
+            pl = scale_prompt_sample(pl, pgain);
+            pr = scale_prompt_sample(pr, pgain);
+        }
         if (m && !g_calls && g_m_fade == 1.0 && g_duck == 1.0) {
-            if (p && prompt_boost_active()) {
-                pl = boost_prompt_sample(pl);
-                pr = boost_prompt_sample(pr);
-            }
             l = ml + pl;   /* what the line below gives then (x 1.0 + tail x 0.0), without two float to int */
             r = mr + pr;
         } else {
-            if (p && prompt_boost_active()) {
-                pl = boost_prompt_sample(pl);
-                pr = boost_prompt_sample(pr);
-            }
             l = (int)(g_m_last_l * g_duck) + pl;
             r = (int)(g_m_last_r * g_duck) + pr;
         }
@@ -1399,13 +1432,13 @@ static void mix_prompt(short* o, unsigned frames)
 {
     unsigned i;
     const int gain = g_gain_q12;
-    const int boost = prompt_boost_active();
+    const int pgain = g_prompt_gain_q12;
     pthread_mutex_lock(&g_m);
     for (i = 0; i < frames; ++i) {
         int l = 0, r = 0;
-        if (g_elsewhere && g_ready && q_take(&g_q[Q_PROMPT], &l, &r) && boost) {
-            l = boost_prompt_sample(l);
-            r = boost_prompt_sample(r);
+        if (g_elsewhere && g_ready && q_take(&g_q[Q_PROMPT], &l, &r) && pgain != 4096) {
+            l = scale_prompt_sample(l, pgain);
+            r = scale_prompt_sample(r, pgain);
         }
         lim_process(&g_prompt_lim, &l, &r, gain);
         clamp(&l);

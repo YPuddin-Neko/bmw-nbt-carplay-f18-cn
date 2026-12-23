@@ -153,9 +153,15 @@ static unsigned country_ie(struct ap* ap, unsigned char* p, unsigned at)
     c[1] = (unsigned char)ap->cfg.country[1];
     c[2] = ' ';
     if (ap->five_ghz) {
-        c[3] = 36;
-        c[4] = 4;
-        c[5] = 23;
+        if (ap->cfg.channel >= 149) {
+            c[3] = 149;
+            c[4] = 5;
+            c[5] = 23;
+        } else {
+            c[3] = 36;
+            c[4] = 4;
+            c[5] = 23;
+        }
     } else {
         c[3] = 1;
         c[4] = (!strcmp(ap->cfg.country, "US") || !strcmp(ap->cfg.country, "CA")) ? 11 : 13;

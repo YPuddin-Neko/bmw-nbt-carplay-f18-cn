@@ -66,7 +66,7 @@ enum { POLL_MS = 200, STATUS_MS = 10000, LOG_MS = 60000 };
 
 static pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;   /* the links' threads and watch() */
 static struct loc g_loc;
-static int g_on, g_trace;
+static int g_on, g_gps_on, g_spd_on, g_trace;
 static long long g_polled, g_status_at, g_logged_at;
 static long long g_nogps;      /* the test without GPS: since then, 0 = no test */
 static int g_stamped;         /* the plugin says when it wrote the GPS line ("p") */
@@ -82,6 +82,16 @@ static struct {
 int location_enabled(void)
 {
     return g_on;
+}
+
+int location_gps_enabled(void)
+{
+    return g_gps_on;
+}
+
+int location_spd_enabled(void)
+{
+    return g_spd_on;
 }
 
 static int text_read(const char* path, char* b, unsigned size)
@@ -246,16 +256,28 @@ static void status(long long now)
 
 void location_start(void)
 {
-    const char* v = getenv("NBT_CAR_GPS");
+    const char* vg = getenv("NBT_CAR_GPS");
+    const char* vs = getenv("NBT_CAR_SPD");
     const char* t = getenv("NBT_LOCATION_TRACE");
-    if (g_on || !v || strcmp(v, "1"))
+    const int gps_on = vg && !strcmp(vg, "1");
+    const int spd_on = vs && !strcmp(vs, "1");
+    if (g_on || (!gps_on && !spd_on))
         return;
     pthread_mutex_lock(&g_mx);
     loc_init(&g_loc, 0);
+    g_gps_on = gps_on;
+    g_spd_on = spd_on;
     g_on = 1;
     g_trace = t && !strcmp(t, "1");
-    say("location: the car's GPS for the iPhone is on%s", g_trace ? ", every sentence traced" : "");
-    scale_load();
+    g_polled = g_logged_at = g_nogps = 0;
+    g_stamped = 0;
+    g_line[0] = 0;
+    g_mtime = 0;
+    g_said = LOC_NONE;
+    say("location: car GPS=%s, car wheel speed=%s%s", g_gps_on ? "on" : "off", g_spd_on ? "on" : "off",
+        g_trace ? ", every sentence traced" : "");
+    if (g_spd_on)
+        scale_load();
     file_write(STATUS_FILE, "starting\n", 9);   /* nbt_knob writes the motion file while this one is there */
     chmod(STATUS_FILE, 0644);
     g_status_at = ms_now() - STATUS_MS + 3000;
@@ -265,8 +287,13 @@ void location_start(void)
 
 void location_end(void)
 {
+    pthread_mutex_lock(&g_mx);
     if (g_on)
         unlink(STATUS_FILE);
+    g_on = 0;
+    g_gps_on = 0;
+    g_spd_on = 0;
+    pthread_mutex_unlock(&g_mx);
 }
 
 /* the plugin's line: new when the vehicle file says so (stamp: when), else when the file changed */
@@ -511,18 +538,22 @@ static void poll_locked(long long now)
     if (now - g_polled < POLL_MS)
         return;
     g_polled = now;
-    if (text_read(MOTION_FILE, b, sizeof(b)) > 0)
+    if (g_spd_on && text_read(MOTION_FILE, b, sizeof(b)) > 0)
         loc_records(&g_loc, b);
     if (text_read(VEHICLE_FILE, b, sizeof(b)) > 0)
         stamp = loc_records(&g_loc, b);
-    no_gps(now);
-    gps(now, stamp);
+    if (g_gps_on) {
+        no_gps(now);
+        gps(now, stamp);
+    }
     test_offset();
-    replay(now);
+    if (g_gps_on)
+        replay(now);
     loc_update(&g_loc, now);
     say_state();
     say_heading();
-    learning(now);
+    if (g_spd_on)
+        learning(now);
     if (now - g_status_at >= STATUS_MS)
         status(now);
 }
@@ -540,7 +571,7 @@ int location_offers(void)
 {
     const long long now = ms_now();
     int r = 0;
-    if (!g_on)
+    if (!g_on || !g_spd_on)
         return 0;
     pthread_mutex_lock(&g_mx);
     g_polled = 0;
@@ -553,10 +584,11 @@ int location_offers(void)
 
 void location_request(struct loc_link* k, unsigned kinds)
 {
+    const unsigned allow = (g_gps_on ? (LOC_GGA | LOC_RMC) : 0) | (g_spd_on ? (LOC_PASCD | LOC_PAGCD) : 0);
     if (!g_on)
         return;
     pthread_mutex_lock(&g_mx);
-    loc_start(&g_loc, k, kinds, ms_now());
+    loc_start(&g_loc, k, kinds & allow, ms_now());
     pthread_mutex_unlock(&g_mx);
 }
 

@@ -90,9 +90,9 @@ public:
     // PluginApp::invokeCommand(action id, parcel) calls, libAppFramework.A.so 2026-11-27)
     void addHandler(unsigned,const ActionDelegate&);
     void updateModel(unsigned,bool);  // raBoolModel (checkbox)
-    // _ZN3bmw9PluginApp11updateModelEjPKc (this car's libAppFramework.A.so): an raDataModel's text, as BMW's own pages
-    // fill labels such as "BT Name:" (About, 2026-12-06)
+    // _ZN3bmw9PluginApp11updateModelEjPKc and _ZN3bmw9PluginApp11updateModelEjRKNS_11BasicStringItEE
     void updateModel(unsigned,const char*);
+    void updateModel(unsigned,const BasicString<unsigned short>&);
     // this car's libAppFramework.A.so (2026-11-17): start() = state 0/4 -> 1 + PluginAppHandler::start() (the queue of
     // post()ed runnables is served from then on); the HMI calls it only when the page is first opened.
     bool start();
@@ -166,6 +166,7 @@ const unsigned kEvOpenApp=785, kOpenAppAction=728;
 // again) and answers with kRekey, on which nbt_knob sends that key to iDrive once more.
 const char* const kTuiKey="/fs/ram3/nbt-aa-tuikey";
 const char* const kRekey="/fs/ram3/nbt-aa-rekey";
+const char* const kTuiFsFlag="/fs/ram3/nbt-aa-tui-fs";   // present only while hold state 13 is in fullscreen mode
 const unsigned kHoldState=13, kFocus=1, kVisible=11;
 // The status line of the hold state 13, model 761 (user 2026-12-04: iDrive covers the start of the line in full
 // screen): the status texts with leading spaces, ids kHoldPadFirst.. in the order of kHoldPadOf
@@ -582,8 +583,9 @@ void cdsLog(const char* name,const char* file,const bmw::BasicString<unsigned sh
     if(fd>=0){size_t l=strlen(text);text[l]='\n';write(fd,text,l+1);close(fd);}
 }
 volatile int g_gear=-1;   // the last driving.gear number (pdc_state.hpp), -1 not known yet
-// for CarPlay's location, only with car-gps-on (g_gpsOn, CdsSubscribe): vehicle_feed.hpp
+// for CarPlay's location: car-gps-on (GPS) and carplay.spd (wheel speed / dead reckoning) are configured independently
 bool g_gpsOn=false;
+bool g_spdOn=false;
 vfeed::Feed g_vehicle;
 void vehicleFile(){
     char b[800];const size_t n=vfeed::text(g_vehicle,b,sizeof(b));
@@ -595,7 +597,7 @@ bool onGear(void*,const bmw::BasicString<unsigned short>& v){
     char text[160];cdsText(v,text,sizeof(text));
     const int g=carNumber(text);
     if(g>=0)g_gear=g;
-    if(g_gpsOn){vfeed::gear(g_vehicle,g,now_ms());vehicleFile();}
+    if(g_gpsOn||g_spdOn){vfeed::gear(g_vehicle,g,now_ms());vehicleFile();}
     return true;
 }
 // Night mode (user 2026-11-17: Waze stayed white at night): the core advertises the NIGHT_MODE sensor but nothing fed it,
@@ -842,7 +844,7 @@ template<int I> bool onTrip(void*,const bmw::BasicString<unsigned short>& v){
         if(g_trip[i][0])n+=snprintf(buf+n,sizeof(buf)-n,"%s %s\n",kTripNames[i],g_trip[i]);
     int fd=open("/fs/ram3/nbt-aa-trip.new",O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd>=0){write(fd,buf,n);close(fd);rename("/fs/ram3/nbt-aa-trip.new","/fs/ram3/nbt-aa-trip");}
-    if(I==6&&g_gpsOn){   // driving.speedActual
+    if(I==6&&(g_gpsOn||g_spdOn)){   // driving.speedActual
         double s;
         if(cdsNum(g_trip[6],"speedActual",&s)&&vfeed::speed(g_vehicle,s,now_ms()))vehicleFile();
     }
@@ -912,6 +914,7 @@ public:
         bmw::BasicString<char> dm("driving.mode");
         bmw::CdsDelegate ddm={app,&onDriveMode};
         g_gpsOn=flagSet(kFlagCarGps);   // before the handlers: the first values may come at once
+        g_spdOn=flagSet(kFlagCarSpd);
         app->cdsAddPropertyChangedEventHandler(g,0,dg);
         app->cdsAddPropertyChangedEventHandler(p,0,dp);
         app->cdsAddPropertyChangedEventHandler(d,0,dd);
@@ -931,9 +934,10 @@ public:
             app->cdsAddPropertyChangedEventHandler(t,0,dt);
         }
         registered=true;
-        if(g_gpsOn)app->post(&g_gpsReport,30000);
+        if(g_gpsOn||g_spdOn)app->post(&g_gpsReport,30000);
         plog("CDS handlers for driving.gear, sensors.PDCStatus, controls.headlights, communication.currentCallInfo, driving.keyPosition, hmi.display, vehicle.VIN and the trip computer registered",0);
         if(g_gpsOn)plog("CDS handlers for the car's GPS registered (car-gps-on)",0);
+        if(g_spdOn)plog("vehicle speed feed enabled for CarPlay wheel speed / dead reckoning (carplay.spd)",0);
     }
     void unsubscribe() {
         if(!app||!registered)return;
@@ -966,19 +970,71 @@ public:
 struct BoxSlot { Entry* e; int i; };
 struct RowSlot { Entry* e; int c; };    // a row with a value (kChoices[c])
 struct PageSlot { Entry* e; int i; };   // kPages[i]
-// a list's cells (bmw::Variant): a text, one of iDrive's own pictures
-struct TextCell : bmw::Variant::Box {
-    bmw::BasicString<char> v;
-    explicit TextCell(const char* s):v(s) {}
-    int type() const { return 0x22; }
-    Box* clone() const { return new TextCell(*this); }
+// UTF-8 -> UTF-16LE for BMW's native BasicString<unsigned short> (Variant type 0x25 and updateModel).
+static void utf8ToU16(const char* utf8,unsigned short* out,size_t maxUnits) {
+    if(!out||!maxUnits)return;
+    size_t o=0;
+    const unsigned char* p=reinterpret_cast<const unsigned char*>(utf8?utf8:"");
+    while(*p&&o+1<maxUnits){
+        unsigned c=*p++;
+        if(c<0x80){
+            if(c==' '&&o>0&&out[o-1]==' '&&p[0]==0)continue;
+            out[o++]=static_cast<unsigned short>(c);
+        } else if((c&0xE0)==0xC0&&(p[0]&0xC0)==0x80){
+            c=((c&0x1F)<<6)|(*p++&0x3F);
+            out[o++]=static_cast<unsigned short>(c);
+        } else if((c&0xF0)==0xE0&&(p[0]&0xC0)==0x80&&(p[1]&0xC0)==0x80){
+            c=((c&0x0F)<<12)|((p[0]&0x3F)<<6)|(p[1]&0x3F);
+            p+=2;
+            if(c==0xF8FF){   // skip Apple Private Use Area logo glyph absent in BMW fonts
+                if(*p==' '&&o>0&&out[o-1]==' ')++p;
+                continue;
+            }
+            out[o++]=static_cast<unsigned short>(c);
+        } else if((c&0xF8)==0xF0&&(p[0]&0xC0)==0x80&&(p[1]&0xC0)==0x80&&(p[2]&0xC0)==0x80){
+            c=((c&0x07)<<18)|((p[0]&0x3F)<<12)|((p[1]&0x3F)<<6)|(p[2]&0x3F);
+            p+=3;
+            if(c>=0x10000&&c<=0x10FFFF&&o+2<maxUnits){
+                c-=0x10000;
+                out[o++]=static_cast<unsigned short>(0xD800+(c>>10));
+                out[o++]=static_cast<unsigned short>(0xDC00+(c&0x3FF));
+            }
+        } else {
+            out[o++]='?';
+        }
+    }
+    out[o]=0;
+}
+// a list's cells (bmw::Variant): UTF-16 text (type 0x25; clone avoids BasicString<unsigned short> copy ctor,
+// which is not exported by libCoreFramework.A.so), or one of iDrive's own pictures (type 0x57).
+struct WTextCell : bmw::Variant::Box {
+    bmw::BasicString<unsigned short> v;
+    explicit WTextCell(const unsigned short* s):v(s) {}
+    int type() const { return 0x25; }
+    Box* clone() const {
+        static const unsigned short kEmpty[1]={0};
+        const unsigned short* p=*reinterpret_cast<const unsigned short* const*>(&v);
+        return new WTextCell(p?p:kEmpty);
+    }
 };
+static WTextCell* makeWTextCell(const char* utf8) {
+    unsigned short buf[256];
+    utf8ToU16(utf8,buf,256);
+    return new WTextCell(buf);
+}
+static void updateModelUtf8(bmw::PluginApp* app,unsigned model,const char* utf8) {
+    unsigned short buf[256];
+    utf8ToU16(utf8,buf,256);
+    bmw::BasicString<unsigned short> s(buf);
+    app->updateModel(model,s);
+}
 struct PictureCell : bmw::Variant::Box {
     unsigned id, kind;
     explicit PictureCell(unsigned i):id(i),kind(0x57) {}
     int type() const { return 0x57; }
     Box* clone() const { return new PictureCell(id); }
 };
+static void sbRequestSync();
 // the page each row with a value is on, as its menuMask bit: Connections, Display, Sound, Interaction
 const unsigned kRowPage[kChoiceCount]={kPageBit,kPageBit<<1,kPageBit<<1,kPageBit<<2,kPageBit<<2,kPageBit<<1,kPageBit,kPageBit<<1,kPageBit<<3};
 class Entry : public bmw::Runnable {
@@ -991,11 +1047,11 @@ public:
     int shownRow[kChoiceCount];                // the value each row's list shows (-1: not sent yet)
     unsigned shownUsb, shownForget, shownBt;   // the device lists as last sent: a sum over their rows (0: not yet)
     unsigned manageBtUses;                     // "Manage Bluetooth devices": its focus events used so far
-    int shownGain;   // the Audio gain gauge's step as last set (-1: not yet)
-    int shownDpi;    // the Android Auto DPI gauge's step as last set (-1: not yet)
+    int shownGain;        // the Audio gain gauge's step as last set (-1: not yet)
+    int shownPromptGain;  // the Navigation prompt volume gauge's step as last set (-1: not yet)
     int shownGreyed[kGreyedCount];
     bmw::PluginApp* app;
-    bool stopping, polling, running, linesOff;   // linesOff: holdLines
+    bool stopping, polling, running, linesOff, tuiFullscreen;   // linesOff: holdLines; tuiFullscreen: kTuiFullscreenProperty state
     long long behindOffMs;   // behind() ends then
     unsigned focusMask, visibleMask, menuMask;   // menuMask: our menu pages with the focus (2 settings, 4 system, 8 reset, 16 about, 64 logging,
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
@@ -1010,7 +1066,7 @@ public:
     TargetPoll target;
     KeyWatch keyWatch;
     HoldSlot slots[kHoldCount];
-    Entry():app(0),stopping(false),polling(false),running(false),linesOff(false),behindOffMs(0),focusMask(0),visibleMask(0),menuMask(0),
+    Entry():app(0),stopping(false),polling(false),running(false),linesOff(false),tuiFullscreen(false),behindOffMs(0),focusMask(0),visibleMask(0),menuMask(0),
             shownText(0),shownListenText(0),shownTitle(0),shownListen(-1),shownListenEnabled(-1),shownStepping(-1),window(0),holds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
@@ -1021,7 +1077,7 @@ public:
         for(int i=0;i<kPageCount;++i){pageSlots[i].e=this;pageSlots[i].i=i;}
         shownOverlayRow=shownForwards=-1;
         shownUsb=shownForget=shownBt=0;manageBtUses=0;
-        shownGain=-1;shownDpi=-1;
+        shownGain=-1;shownPromptGain=-1;
         for(int i=0;i<kGreyedCount;++i)shownGreyed[i]=-1;
     }
     bool holdFocused() const { return focusMask!=0; }
@@ -1065,7 +1121,7 @@ public:
             for(int i=0;i<kBoxCount;++i)shownBox[i]=-1;
             for(int i=0;i<kGreyedCount;++i)shownGreyed[i]=-1;
             for(int c=0;c<kChoiceCount;++c)if(menuMask&kRowPage[c])shownChoice[c]=shownRow[c]=-1;   // a row's list and its options: on the row's page only (no table is freed)
-            shownGain=shownDpi=-1;
+            shownGain=shownPromptGain=-1;
             if(menuMask&kOverlayPageBit)shownOverlayRow=-1;
             if(menuMask&kForwardPageBit)shownForwards=-1;
         }
@@ -1089,12 +1145,12 @@ public:
                 shownGain=v;
             }
         }
-        {   // "Android Auto DPI": the gauge's value and its text
-            const int v=choiceGet(dpiChoice());
-            if(v!=shownDpi){
-                app->updateModel(kDpiModel,kDpiMin+v*kDpiStep);
-                bmw::TextID td(kDpiText+v);app->updateModel(kDpiTextModel,td);
-                shownDpi=v;
+        {   // "Navigation prompt volume": -12 .. +12 dB in 2 dB steps
+            const int v=choiceGet(kPromptGain);
+            if(v!=shownPromptGain){
+                app->updateModel(kPromptGainModel,kPromptGainMin+v*kPromptGainStep);
+                bmw::TextID tp(kPromptGainText+v);app->updateModel(kPromptGainTextModel,tp);
+                shownPromptGain=v;
             }
         }
         for(int i=0;i<kGreyedCount;++i){
@@ -1130,9 +1186,9 @@ public:
         const int pictures=g_rulesOurs?3:0;
         bmw::Map<unsigned,bmw::Variant>* m=new bmw::Map<unsigned,bmw::Variant>[pictures+2];
         const unsigned row=0;
-        m[0][row].obj=new TextCell(name);
+        m[0][row].obj=makeWTextCell(name);
         for(int i=0;i<pictures;++i)m[1+i][row].obj=new PictureCell(kBoxPicture+i);
-        m[1+pictures][row].obj=new TextCell(value);
+        m[1+pictures][row].obj=makeWTextCell(value);
         bmw::DataTableBase t(m,pictures+2);
         app->updateModel(model,t);
     }
@@ -1153,8 +1209,8 @@ public:
         bmw::Map<unsigned,bmw::Variant>* m=new bmw::Map<unsigned,bmw::Variant>[3];
         for(unsigned r=0;r<(unsigned)kForwardCount;++r){
             m[0][r].obj=new PictureCell(now>>r&1?kTickOn:kTickOff);
-            m[1][r].obj=new TextCell(kForwards[r].title);
-            m[2][r].obj=new TextCell(kForwards[r].about);
+            m[1][r].obj=makeWTextCell(kForwards[r].title);
+            m[2][r].obj=makeWTextCell(kForwards[r].about);
         }
         bmw::DataTableBase t(m,3);
         app->updateModel(kForwardListModel,t);
@@ -1165,18 +1221,18 @@ public:
         bmw::Map<unsigned,bmw::Variant>* m=new bmw::Map<unsigned,bmw::Variant>[3];
         for(unsigned r=0;r<(unsigned)ch.n;++r){
             m[0][r].obj=new PictureCell((int)r==v?kMarkOn:kMarkOff);
-            m[1][r].obj=new TextCell(ch.titles[r]);
-            m[2][r].obj=new TextCell(ch.about[r]);
+            m[1][r].obj=makeWTextCell(ch.titles[r]);
+            m[2][r].obj=makeWTextCell(ch.about[r]);
         }
         bmw::DataTableBase t(m,3);
         app->updateModel(choiceListModel(ch),t);
     }
-    // a device list: per row the tick (iDrive's checkbox picture) and the device
+    // a device list: per row the tick (iDrive's checkbox picture) and the device (UTF-16 so Chinese BT names render cleanly)
     void tickTable(unsigned model,const bool* on,const char text[][96],int n) {
         bmw::Map<unsigned,bmw::Variant>* m=new bmw::Map<unsigned,bmw::Variant>[2];
         for(unsigned r=0;r<(unsigned)n;++r){
             m[0][r].obj=new PictureCell(on[r]?kTickOn:kTickOff);
-            m[1][r].obj=new TextCell(text[r]);
+            m[1][r].obj=makeWTextCell(text[r]);
         }
         bmw::DataTableBase t(m,2);
         app->updateModel(model,t);
@@ -1195,7 +1251,7 @@ public:
         for(int i=0;i<n;++i){
             char label[160];
             devices::usbLabel(u[i],label,sizeof(label));
-            devices::latin1(label,text[i],sizeof(text[i]));
+            snprintf(text[i],sizeof(text[i]),"%s",label);
             on[i]=forget?u[i].forget:u[i].on;
             h=rowSum(h,text[i],on[i]);
         }
@@ -1215,7 +1271,7 @@ public:
         for(int i=0;i<n;++i){
             char label[160];
             devices::btLabel(b,n,i,label,sizeof(label));
-            devices::latin1(label,text[i],sizeof(text[i]));
+            snprintf(text[i],sizeof(text[i]),"%s",label);
             on[i]=b[i].on;
             h=rowSum(h,text[i],on[i]);
         }
@@ -1246,7 +1302,7 @@ public:
         force=force||shownDrReset<0;
         for(int i=0;i<drpage::kLines;++i){
             if(!force&&!strcmp(line[i],shownDr[i]))continue;
-            app->updateModel(kDrModel+i,line[i]);
+            updateModelUtf8(app,kDrModel+i,line[i]);
             if(force||!line[i][0]!=!shownDr[i][0])app->setProperty(kDrLine+i,kPropVisible,line[i][0]?*yes:*no);
             strcpy(shownDr[i],line[i]);
             if(line[i][0])plog(line[i],live?1:0);
@@ -1254,14 +1310,16 @@ public:
         if(force||reset!=shownDrReset)app->setProperty(kDrButton,kPropEnabled,reset?*yes:*no);
         shownDrReset=reset;
     }
-    // the hold state's view at its focus: full screen, with or without a session (user 2026-12-04: the page without a
-    // session looked different in normal view; one look for every status). The hidden flag is cleared either way
-    // (holdFocus), so nbt_knob handles MENU / BACK as on the picture (full screen keeps them from iDrive: KeyWatch's
-    // normal view and the key sent again; a short BACK without a session goes to iDrive that way too, nbt_knob).
+    // Hold state 13 view: use fullscreen ONLY while a live CarPlay picture is actually up (running && pictureUp()).
+    // Keeping normal view while unconnected lets HmiMain3D handle BACK / MENU natively with zero lag or counter spoofing.
     void holdView(const char* why) {
         static bmw::Parcel* on=new bmw::Parcel(true);
-        app->setProperty(kHoldState,kTuiFullscreenProperty,*on);
-        plog(why,running?1:0);
+        static bmw::Parcel* off=new bmw::Parcel(false);
+        const bool wantFs=running&&pictureUp();
+        app->setProperty(kHoldState,kTuiFullscreenProperty,wantFs?*on:*off);
+        tuiFullscreen=wantFs;
+        if(wantFs)touch(kTuiFsFlag); else unlink(kTuiFsFlag);
+        plog(why,wantFs?1:0);
     }
     static bool pictureUp() {   // the session's first picture has come: its stage is "ready"
         char b[8]={0};
@@ -1270,10 +1328,16 @@ public:
         const int n=read(fd,b,sizeof(b)-1);close(fd);
         return n>=5&&!strncmp(b,"ready",5);
     }
-    // the hold page's lines, off while a session shows its picture (pdc_state.hpp, holdLinesOff): the status line, "Press OPTION for
-    // Settings." and "Hold BACK to go to previous screen in iDrive."; the stage's label is left to showStep
+    // the hold page's lines, off while a session shows its picture (pdc_state.hpp, holdLinesOff): the status line,
+    // OPTION hint and BACK hint; also transitions fullscreen state when the picture appears or disappears while focused.
     void holdLines(bool session) {
-        if(!app||stopping||holdLinesOff(session,lastFocusMs!=0,session&&pictureUp())==linesOff)return;
+        if(!app||stopping)return;
+        const bool pic=session&&pictureUp();
+        if(holdFocused()&&pic!=tuiFullscreen){
+            running=session;
+            holdView(pic?"hold state: picture ready -> full screen":"hold state: no picture -> normal view");
+        }
+        if(holdLinesOff(session,lastFocusMs!=0,pic)==linesOff)return;
         linesOff=!linesOff;
         static bmw::Parcel* yes=new bmw::Parcel(true);
         static bmw::Parcel* no=new bmw::Parcel(false);
@@ -1311,42 +1375,71 @@ public:
         app->post(this,500);
     }
     void startPolling(unsigned delay) { if(!polling&&!stopping){polling=true;app->post(this,delay);} }
-    // page 13's session stage (kStepFile) on two lines in place of the status line, or the status line and an empty one
+    static const char* translateStep(const char* raw) {
+        static const struct { const char* en; const char* zh; } kMap[]={
+            {"CarPlay: starting","CarPlay：正在启动"},
+            {"CarPlay: checking the authentication chip","CarPlay：正在检测认证芯片"},
+            {"CarPlay: waiting for the iPhone on USB","CarPlay：等待 USB 连接 iPhone"},
+            {"CarPlay: connecting to the iPhone","CarPlay：正在连接 iPhone"},
+            {"CarPlay: the iPhone is checking the car","CarPlay：iPhone 正在验证车辆"},
+            {"CarPlay: iAP2 link","CarPlay：正在建立 iAP2 连接"},
+            {"CarPlay: identification and authentication","CarPlay：正在进行身份认证"},
+            {"CarPlay: waiting for the iPhone to connect","CarPlay：等待 iPhone 建立连接"},
+            {"CarPlay: waiting for the picture","CarPlay：等待画面输出"},
+            {"Wireless: waiting for the Wi-Fi stick","无线：等待 USB 网卡就绪"},
+            {"Wireless: starting Wi-Fi","无线：正在启动 Wi-Fi 热点"},
+            {"Wireless: waiting for the iPhone","无线：等待 iPhone 连接"},
+            {"Wireless: iPhone joining the Wi-Fi","无线：iPhone 正在加入 Wi-Fi"},
+            {"Wireless: waiting for AirPlay","无线：正在建立无线投屏"},
+            {"Wireless: connecting to the bridge board","无线：正在连接桥接设备"},
+        };
+        for(unsigned i=0;i<sizeof(kMap)/sizeof(kMap[0]);++i)
+            if(!strcmp(raw,kMap[i].en))return kMap[i].zh;
+        return raw;
+    }
+    // page 13's session stage (kStepFile) on two UTF-8-safe lines in place of the status line
     void showStep(unsigned text) {
-        char step[160],line1[96],line2[96];
-        step[0]=0;
+        char raw[160],line1[160],line2[160];
+        raw[0]=0;
         if(text==kTxtRunning||text==kTxtStarting){
             int fd=open(kStepFile,O_RDONLY);
             if(fd>=0){
-                ssize_t n=read(fd,step,sizeof(step)-1);close(fd);
-                step[n>0?n:0]=0;
-                for(char* c=step;*c;++c)if(*c=='\n'||*c=='\r'){*c=0;break;}
-                if(!strcmp(step,"ready"))step[0]=0;
+                ssize_t n=read(fd,raw,sizeof(raw)-1);close(fd);
+                raw[n>0?n:0]=0;
+                for(char* c=raw;*c;++c)if(*c=='\n'||*c=='\r'){*c=0;break;}
+                if(!strcmp(raw,"ready"))raw[0]=0;
             }
         }
+        const char* step=raw[0]?translateStep(raw):"";
         if(!strcmp(step,shownStep)&&shownStepping==(step[0]!=0))return;
         snprintf(shownStep,sizeof(shownStep),"%s",step);
         static bmw::Parcel* yes=new bmw::Parcel(true);
         static bmw::Parcel* no=new bmw::Parcel(false);
         if(!step[0]){
             if(shownStepping!=0){app->setProperty(kStepLabel,kPropVisible,*no);app->setProperty(kStatusLabel,kPropVisible,linesOff?*no:*yes);}
-            app->updateModel(kStepModel2,"");
+            updateModelUtf8(app,kStepModel2,"");
             shownStepping=0;
             return;
         }
-        // the words up to kStepWidth characters on the first line, the rest (cut at kStepWidth) on the second
-        size_t len=strlen(step),cut=len;
-        if(len>kStepWidth){
-            cut=kStepWidth;
-            while(cut>0&&step[cut]!=' ')--cut;
-            if(cut==0)cut=kStepWidth;
+        // Wrap safely on UTF-8 character boundaries (ASCII = 1 col, multi-byte CJK = 2 cols, max kStepWidth cols).
+        size_t cut=0,lastSpace=0,cols=0;
+        const size_t len=strlen(step);
+        while(cut<len){
+            const unsigned char c=static_cast<unsigned char>(step[cut]);
+            const size_t chLen=c<0x80?1u:(c&0xE0)==0xC0?2u:(c&0xF0)==0xE0?3u:4u;
+            const size_t chCol=c<0x80?1u:2u;
+            if(cols+chCol>kStepWidth)break;
+            if(c==' ')lastSpace=cut;
+            cut+=(cut+chLen<=len)?chLen:(len-cut);
+            cols+=chCol;
         }
+        if(cut<len&&lastSpace>0&&(unsigned char)step[cut]<0x80)cut=lastSpace;
         snprintf(line1,sizeof(line1),"%*s%.*s",(int)kHoldPad,"",(int)cut,step);
         const char* rest=step+cut;
         while(*rest==' ')++rest;
-        snprintf(line2,sizeof(line2),"%*s%.*s",*rest?(int)kHoldPad:0,"",(int)kStepWidth,rest);
-        app->updateModel(kStepModel1,line1);
-        app->updateModel(kStepModel2,line2);
+        snprintf(line2,sizeof(line2),"%*s%s",*rest?(int)kHoldPad:0,"",rest);
+        updateModelUtf8(app,kStepModel1,line1);
+        updateModelUtf8(app,kStepModel2,line2);
         if(shownStepping!=1){app->setProperty(kStatusLabel,kPropVisible,*no);app->setProperty(kStepLabel,kPropVisible,*yes);}
         shownStepping=1;
         plog(step,0);
@@ -1388,7 +1481,7 @@ public:
         char line[96];
         for(int i=0;i<2;++i){
             slotLine((char)('a'+i),g_slot,line,sizeof(line));
-            app->updateModel(kAboutSlotModel[i],line);
+            updateModelUtf8(app,kAboutSlotModel[i],line);
         }
         g_aboutSlot=slotOther(g_slot);
         bmw::TextID tb(g_aboutSlot=='a'?kTxtUseSlotA:kTxtUseSlotB);app->updateModel(kAboutButtonModel,tb);
@@ -1411,7 +1504,7 @@ public:
         static bmw::Parcel* yes=new bmw::Parcel(true);
         static bmw::Parcel* no=new bmw::Parcel(false);
         for(int i=0;i<4;++i){
-            app->updateModel(kLogModel[i],line[i]);
+            updateModelUtf8(app,kLogModel[i],line[i]);
             app->setProperty(kLogLine[i],kPropVisible,shown?*yes:*no);
         }
         plog(line[0],shown?1:0);
@@ -1451,6 +1544,7 @@ public:
         e->showModels(false);
         if(b.flag==kFlagSessionLogs&&e->app)e->loggingModels();   // the Logging page's grey lines follow the tick
         if(b.flag==kFlagWebServer||b.flag==kFlagSshServer)webServerSync();
+        if(b.flag==kFlagStatusBarOff)sbRequestSync();
         return true;
     }
     // a row of a selection page's list: that option (see kChoices). The page stays: BACK is the driver's (owner
@@ -1592,27 +1686,25 @@ public:
         e->showModels(false);
         return true;
     }
-    // the Android Auto DPI gauge (see kDpi), as Audio gain's; a new DPI during an Android Auto session: the phone again
-    static bool dpiAction(void* self,const bmw::Parcel& p) {
+    static bool promptGainChangeAction(void* self,const bmw::Parcel& p) {
         Entry* e=static_cast<Entry*>(self);
-        int dpi;
-        if(!gaugeValue(p,"Android Auto DPI gauge",&dpi))return true;
-        const Choice c=dpiChoice();
-        const int before=choiceGet(c), i=gaugeStep(dpi,kDpiMin,kDpiStep,c.n);
-        choiceSet(c,i);
-        e->shownDpi=-1;
-        e->showModels(false);
-        if(i!=before)e->reconnectForDpi(kDpiMin+i*kDpiStep);
+        int db;
+        if(!gaugeValue(p,"prompt gain change, dB",&db))return true;
+        const int i=gaugeStep(db,kPromptGainMin,kPromptGainStep,kPromptGain.n);
+        writePromptGainLive(i);
+        e->app->updateModel(kPromptGainModel,kPromptGainMin+i*kPromptGainStep);
+        bmw::TextID tp(kPromptGainText+i);e->app->updateModel(kPromptGainTextModel,tp);
         return true;
     }
-    // Android Auto's DPI changed (the gauge, Reset): during an Android Auto session native_service connects the phone
-    // again, which takes the DPI then (see kDpi); otherwise the next session takes it
-    void reconnectForDpi(int dpi) {
-        readStatus(&running);
-        if(running&&g_phoneKind==1){
-            touch(kReconnectFile);
-            plog("Android Auto DPI changed during an Android Auto session: reconnect requested",dpi);
-        }else plog("Android Auto DPI changed: for the next Android Auto session",dpi);
+    static bool promptGainAction(void* self,const bmw::Parcel& p) {
+        Entry* e=static_cast<Entry*>(self);
+        int db;
+        if(!gaugeValue(p,"prompt gain gauge, dB",&db))return true;
+        choiceSet(kPromptGain,gaugeStep(db,kPromptGainMin,kPromptGainStep,kPromptGain.n));
+        unlink(kPromptGainLive);
+        e->shownPromptGain=-1;
+        e->showModels(false);
+        return true;
     }
     // "Listen to audio": nbt_knob switches the source and starts the music
     static bool listenAction(void* self,const bmw::Parcel&) {
@@ -1640,10 +1732,11 @@ public:
     static bool resetYes(void* self,const bmw::Parcel&) {
         Entry* e=static_cast<Entry*>(self);
         devices::untickAll();
-        const bool web=flagSet(kFlagWebServer)||flagSet(kFlagSshServer), dpi=resetAll();
+        const bool web=flagSet(kFlagWebServer)||flagSet(kFlagSshServer);
+        resetAll();
         if(web)webServerSync();
+        sbRequestSync();
         plog("settings reset to their defaults",0);
-        if(dpi)e->reconnectForDpi(kDpiMin+dpiChoice().def*kDpiStep);
         e->showModels(true);
         e->backAdvanced.go(300);
         return true;
@@ -1728,12 +1821,14 @@ public:
             touch(kRequest);   // the phone for us now
             if(readStatus(&e->running)==kTxtServiceDown)launchService();   // service not running: start it now
             e->holdLines(e->running);   // before the page's first frame
-            e->holdView(e->running?"hold state: focus, full screen, picture shown":"hold state: focus, full screen, no session (status)");
+            e->holdView(e->running&&pictureUp()?"hold state: focus, full screen, picture shown":"hold state: focus, normal view, waiting for picture");
             e->startPolling(50);
             e->keyWatch.start();
         }
         else {
             if(!e->holdFocused()){
+                e->tuiFullscreen=false;
+                unlink(kTuiFsFlag);
                 if(!e->menuMask)g_lumLeftMs=now_ms();
                 g_lastScreenClear.lost(now_ms());   // kLastOnAa off in 3 s, unless switching off
             }
@@ -1894,6 +1989,7 @@ static void oeSyncRowLabel(int kind);
 static void oeProcessLeaveBack(Entry* e);
 static void keysPoll(bool running);
 static void sbTick(bmw::PluginApp* app,bool wantCarPlay);
+static void sbApplyOnHmiThread();
 static void sbShutdown();
 
 void TargetPoll::run() {
@@ -2121,6 +2217,8 @@ void KeyWatch::run() {
     if(unlink(kTuiKey)==0){
         static bmw::Parcel* off=new bmw::Parcel(false);
         e->app->setProperty(kHoldState,kTuiFullscreenProperty,*off);
+        e->tuiFullscreen=false;
+        unlink(kTuiFsFlag);
         touch(kRekey);
         plog("TerminalUI: MENU or a long BACK, normal view, nbt_knob sends the key again",0);
     }
@@ -3092,6 +3190,7 @@ static void oeHookOnConnSync(void* selfSel,const char* why){
     char msg[128];
     snprintf(msg,sizeof msg,"oe checkmark (%s): isMM=%d audioCmd=%d",why,isMM?1:0,audioCmd);
     plog(msg,0);
+    sbApplyOnHmiThread();
 }
 static void oeHookOnConn0(void* selfSel){
     if(g_oeOrigOnConn0) ((void(*)(void*))g_oeOrigOnConn0)(selfSel);
@@ -3208,6 +3307,7 @@ static void oeHookActivateMacroApplication(void* self,int macroApp,bool open){
 }
 
 static void oeHookRequestBestState(void* self,unsigned /*userParam*/,int requestFocus,int forceStateChange){
+    sbApplyOnHmiThread();
     // Pressing MEDIA while already on our hold page (CarPlay / AA) invokes requestBestState(..., force=1) because
     // HmiMain3D sees f3 as the active audio source. Re-opening holdId would leave us on the TerminalUI screen while
     // nbt_knob has hidden the picture; instead exit fullscreen and send BACK in iDrive to return to Multimedia.
@@ -3536,6 +3636,7 @@ static void keysEnableHook(void* self,int on){   // iDrive adds or removes its o
 // iDrive's thread too, at every page change: it may have added its handler before we came
 static void* keysAppHook(void* self){
     if(!g_keysUnit)g_keysUnit=((void*(*)())(unsigned long)g_keys.unit)();
+    sbApplyOnHmiThread();
     return ((void*(*)(void*))g_keysApp)(self);
 }
 static void keysPoll(bool running){   // every 250 ms; the ticks every 2 s
@@ -4195,8 +4296,10 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kGainAction,onGain);
     bmw::ActionDelegate onGainChange={&entry,&Entry::gainChangeAction};
     app->addHandler(kGainChangeAction,onGainChange);
-    bmw::ActionDelegate onDpi={&entry,&Entry::dpiAction};
-    app->addHandler(kDpiAction,onDpi);
+    bmw::ActionDelegate onPromptGain={&entry,&Entry::promptGainAction};
+    app->addHandler(kPromptGainAction,onPromptGain);
+    bmw::ActionDelegate onPromptGainChange={&entry,&Entry::promptGainChangeAction};
+    app->addHandler(kPromptGainChangeAction,onPromptGainChange);
     bmw::ActionDelegate onAbout={&entry,&Entry::aboutFocus};
     app->addHandler(kAboutState,kFocus,onAbout);
     bmw::ActionDelegate onSlotNo={&entry,&Entry::slotNo};
@@ -4226,6 +4329,7 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     app->addHandler(kUninstallState,kFocus,onUninstallAsk);
     created=true;
     touch(kHidden);   // nothing is shown before the page is opened
+    unlink(kTuiFsFlag);
     unlink(kBehind);
     unlink(kShowRequest);                       // a request left from before this HMI start
     unlink(kKeysHeld);
@@ -4265,7 +4369,11 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
 // audio, restoring BMW's saved local source ("", size=0) on switch/disconnect/destroy. Kill-switch: statusbar-icon.off.
 static const unsigned kStatusIconModel=937;
 static sigjmp_buf g_sbJump;
-static void sbSegvGuard(int) { siglongjmp(g_sbJump,1); }
+static volatile unsigned long g_sbFaultAddr=0;
+static void sbSegvGuard(int,siginfo_t* si,void*) {
+    g_sbFaultAddr=si?(unsigned long)si->si_addr:0;
+    siglongjmp(g_sbJump,1);
+}
 
 static int sbVtableLooksValid(const OeMap* m,int n,unsigned long vt) {
     if(!oeInRodata(m,n,vt-8)||!oeInRodata(m,n,vt+15))return 0;
@@ -4359,21 +4467,28 @@ static unsigned long sbFindSetEntFn(const OeMap* m,int n,unsigned long sbVt,int*
     }
     return 0;
 }
-static unsigned long sbFindStatusBarObj(const OeMap* m,int n,unsigned long sbVt,unsigned long sbTi) {
+static unsigned long sbFindStatusBarObj(const OeMap* m,int n,unsigned long sbVt,unsigned long sbTi,int* outHits,unsigned long* outCtx) {
+    unsigned long found=0, foundCtx=0;
+    int hits=0;
     for(int i=0;i<n;++i){
         if(!m[i].w)continue;
-        for(unsigned long long p=m[i].start;p+12<=m[i].end;p+=4){
+        for(unsigned long long p=m[i].start;p+0x380<=m[i].end;p+=4){
             if(*(volatile unsigned int*)p!=(unsigned int)sbVt)continue;
             const unsigned long v1=*(volatile unsigned int*)(p+4);
             const unsigned long v2=*(volatile unsigned int*)(p+8);
+            const unsigned long ctx=*(volatile unsigned int*)(p+0xc);
             if(!oeInRodata(m,n,v1)||!oeInRodata(m,n,v1-8))continue;
             if(!oeInRodata(m,n,v2)||!oeInRodata(m,n,v2-8))continue;
             if(*(const unsigned int*)(v1-4)!=sbTi||*(const int*)(v1-8)!=-4)continue;
             if(*(const unsigned int*)(v2-4)!=sbTi||*(const int*)(v2-8)!=-8)continue;
-            return (unsigned long)p;
+            if(!ctx||!oeInMaps(m,n,ctx,0))continue;
+            ++hits;
+            if(!found){found=(unsigned long)p; foundCtx=ctx;}
         }
     }
-    return 0;
+    if(outHits)*outHits=hits;
+    if(outCtx)*outCtx=foundCtx;
+    return found;
 }
 static uint32_t sbFindDynamicIconHandle(const OeMap* m,int n,unsigned long imgVt,unsigned long subVt,
                                         int baseOff,unsigned remoteId) {
@@ -4415,12 +4530,15 @@ static SbU16String sbMakeU16(const char* ascii) {
     return s;
 }
 
+static pthread_mutex_t g_sbMu=PTHREAD_MUTEX_INITIALIZER;
 static bool g_sbIconPushed=false, g_sbReady=false, g_sbGiveUp=false, g_sbApplied=false;
-static int g_sbRetries=0;
+static volatile int g_sbDesired=0, g_sbWantSync=0;
+static int g_sbRetries=0, g_sbFaults=0;
 static long long g_sbNextTryMs=0, g_sbReassertAtMs=0;
 static unsigned long g_sbSvc=0, g_sbSetEnt=0;
 static uint32_t g_sbIconHandle=0;
 
+static void sbRequestSync() { g_sbWantSync=1; }
 static bool sbDisabled() {
     char path[128];
     pkgPath("statusbar-icon.off",path,sizeof(path));
@@ -4431,15 +4549,23 @@ static bool sbInvoke(const char* label,uint32_t handle) {
     typedef void (*SbSetEntFn)(unsigned long,const SbU16String*,const uint32_t*,int);
     const SbU16String u16=sbMakeU16(label);
     bool ok=false;
-    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    g_sbFaultAddr=0;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa));
+    sa.sa_sigaction=sbSegvGuard; sa.sa_flags=SA_SIGINFO;
     sigaction(SIGSEGV,&sa,&old);
     if(sigsetjmp(g_sbJump,1)==0){
         ((SbSetEntFn)g_sbSetEnt)(g_sbSvc,&u16,&handle,1);
         ok=true;
     } else {
-        g_sbGiveUp=true;
-        g_sbReady=false;
-        plog("statusbar: fault in setEntertainmentSource, disabling",0);
+        char msg[160];
+        snprintf(msg,sizeof(msg),"statusbar: fault #%d in setEntertainmentSource addr=0x%lx svc=0x%lx fn=0x%lx",
+                 g_sbFaults+1,g_sbFaultAddr,g_sbSvc,g_sbSetEnt);
+        plog(msg,0);
+        if(++g_sbFaults>=2){
+            g_sbGiveUp=true;
+            g_sbReady=false;
+            plog("statusbar: disabling after repeated faults",g_sbFaults);
+        }
     }
     sigaction(SIGSEGV,&old,NULL);
     return ok;
@@ -4451,17 +4577,19 @@ static bool sbResolve() {
     nmaps=oeMaps(maps,1024);
     pthread_mutex_unlock(&g_oeMu);
     if(!nmaps)return false;
-    unsigned long sbTi=0, sbVt=0, sbSvc=0, sbFn=0;
+    unsigned long sbTi=0, sbVt=0, sbSvc=0, sbCtx=0, sbFn=0;
     unsigned long imgTi=0, imgVt=0, imgSubVt=0;
-    int sbSlot=-1, imgBaseOff=0;
+    int sbSlot=-1, sbHits=0, imgBaseOff=0;
     uint32_t iconHandle=0;
-    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    g_sbFaultAddr=0;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa));
+    sa.sa_sigaction=sbSegvGuard; sa.sa_flags=SA_SIGINFO;
     sigaction(SIGSEGV,&sa,&old);
     if(sigsetjmp(g_sbJump,1)==0){
         sbVt=sbFindPrimaryVtable(maps,nmaps,"20CHmiStatusBarService",&sbTi);
         if(sbVt&&sbTi){
             sbFn=sbFindSetEntFn(maps,nmaps,sbVt,&sbSlot);
-            sbSvc=sbFindStatusBarObj(maps,nmaps,sbVt,sbTi);
+            sbSvc=sbFindStatusBarObj(maps,nmaps,sbVt,sbTi,&sbHits,&sbCtx);
         }
         imgVt=sbFindPrimaryVtable(maps,nmaps,"20CRemoteAppImageModel",&imgTi);
         if(imgVt&&imgTi){
@@ -4469,13 +4597,15 @@ static bool sbResolve() {
             iconHandle=sbFindDynamicIconHandle(maps,nmaps,imgVt,imgSubVt,imgBaseOff,kStatusIconModel);
         }
     } else {
-        plog("statusbar: fault during discovery",0);
+        char msg[128];
+        snprintf(msg,sizeof(msg),"statusbar: fault during discovery addr=0x%lx",g_sbFaultAddr);
+        plog(msg,0);
     }
     sigaction(SIGSEGV,&old,NULL);
-    char msg[220];
+    char msg[240];
     snprintf(msg,sizeof(msg),
-             "statusbar: resolve svc=0x%lx fn=0x%lx(slot=%d) icon=0x%08x(off=0x%x)",
-             sbSvc,sbFn,sbSlot,(unsigned)iconHandle,(unsigned)imgBaseOff);
+             "statusbar: resolve svc=0x%lx(hits=%d ctx=0x%lx) fn=0x%lx(slot=%d) icon=0x%08x(off=0x%x)",
+             sbSvc,sbHits,sbCtx,sbFn,sbSlot,(unsigned)iconHandle,(unsigned)imgBaseOff);
     plog(msg,0);
     if(sbSvc&&sbFn&&iconHandle){
         g_sbSvc=sbSvc;
@@ -4485,9 +4615,38 @@ static bool sbResolve() {
     }
     return false;
 }
+// Runs directly on tHMI_Main (from oeHookOnConnSync / keysAppHook / oeHookRequestBestState) so
+// CHmiStatusBarService::setEntertainmentSource mutates HMI strings and notifies statusbar widgets on the HMI thread.
+static void sbApplyOnHmiThread() {
+    if(!g_sbReady||g_sbGiveUp)return;
+    if(pthread_mutex_trylock(&g_sbMu)!=0)return;
+    const bool want=(g_sbDesired!=0)&&!sbDisabled();
+    const long long now=now_ms();
+    const bool force=g_sbWantSync!=0;
+    g_sbWantSync=0;
+    if(want&&(!g_sbApplied||force)){
+        if(sbInvoke(" ",g_sbIconHandle)){
+            if(!g_sbApplied)plog("statusbar: set CarPlay icon (tHMI_Main)",1);
+            g_sbApplied=true;
+            g_sbReassertAtMs=now+1500;
+        }
+    } else if(want&&g_sbApplied&&g_sbReassertAtMs&&now>=g_sbReassertAtMs){
+        g_sbReassertAtMs=0;
+        sbInvoke(" ",g_sbIconHandle);
+    } else if(!want&&g_sbApplied){
+        if(sbInvoke("",0)){
+            g_sbApplied=false;
+            g_sbReassertAtMs=0;
+            plog("statusbar: restored local BMW audio source (tHMI_Main)",0);
+        }
+    }
+    pthread_mutex_unlock(&g_sbMu);
+}
 static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
-    if(sbDisabled()){
-        if(g_sbApplied){sbInvoke("",0);g_sbApplied=false;g_sbReassertAtMs=0;}
+    const bool off=sbDisabled();
+    g_sbDesired=(wantCarPlay&&!off)?1:0;
+    if(off){
+        if(g_sbApplied&&!g_oeHooked&&!g_lumObj)sbApplyOnHmiThread();
         return;
     }
     const long long now=now_ms();
@@ -4501,6 +4660,7 @@ static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
     if(!g_sbReady&&!g_sbGiveUp&&now>=g_sbNextTryMs){
         if(sbResolve()){
             g_sbReady=true;
+            g_sbWantSync=1;
         } else if(++g_sbRetries>=10){
             g_sbGiveUp=true;
             plog("statusbar: discovery gave up after retries",g_sbRetries);
@@ -4509,32 +4669,20 @@ static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
         }
     }
     if(!g_sbReady)return;
-    // Pass a single space (" ", size=1) rather than "" so CHmiStatusBarService::setEntertainmentSource(..., isRemote=true)
-    // keeps remote mode active and renders only our CarPlay icon in the top-right statusbar without text (size==0
-    // instructs HmiMain3D to clear remote mode and restore BMW's saved local source).
-    if(wantCarPlay&&!g_sbApplied){
-        if(sbInvoke(" ",g_sbIconHandle)){
-            g_sbApplied=true;
-            g_sbReassertAtMs=now+1500;
-            plog("statusbar: set CarPlay icon",1);
-        }
-    } else if(wantCarPlay&&g_sbApplied&&g_sbReassertAtMs&&now>=g_sbReassertAtMs){
-        g_sbReassertAtMs=0;
-        sbInvoke(" ",g_sbIconHandle);
-    } else if(!wantCarPlay&&g_sbApplied){
-        sbInvoke("",0);
-        g_sbApplied=false;
-        g_sbReassertAtMs=0;
-        plog("statusbar: restored local BMW audio source",0);
-    }
+    // Only invoke from PluginApp thread if neither tHMI_Main hook is installed.
+    if(!g_oeHooked&&!g_lumObj)sbApplyOnHmiThread();
 }
 static void sbShutdown() {
+    g_sbDesired=0;
     if(g_sbApplied){
-        sbInvoke("",0);
+        if(pthread_mutex_trylock(&g_sbMu)==0){
+            sbInvoke("",0);
+            pthread_mutex_unlock(&g_sbMu);
+        }
         plog("statusbar: restored local BMW audio source on destroy",0);
     }
     g_sbIconPushed=false; g_sbReady=false; g_sbGiveUp=false; g_sbApplied=false;
-    g_sbRetries=0; g_sbNextTryMs=0; g_sbReassertAtMs=0;
+    g_sbWantSync=0; g_sbRetries=0; g_sbFaults=0; g_sbNextTryMs=0; g_sbReassertAtMs=0;
     g_sbSvc=0; g_sbSetEnt=0; g_sbIconHandle=0;
 }
 

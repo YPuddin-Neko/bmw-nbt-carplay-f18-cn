@@ -420,6 +420,7 @@ int main(void)
     pthread_t t;
     char b[1000];
     unsetenv("NBT_CAR_GPS");
+    unsetenv("NBT_CAR_SPD");
     mkdir(LOC_RAM, 0755);
     unlink(LOC_RAM "/nbt-aa-location-status");
     unlink(LOC_RAM "/nbt-aa-location-offset");
@@ -439,6 +440,7 @@ int main(void)
     check("off: no file, no log", access(LOC_RAM "/nbt-aa-location-status", F_OK) != 0 && !strstr(g_said, "location"));
 
     setenv("NBT_CAR_GPS", "1", 1);
+    setenv("NBT_CAR_SPD", "1", 1);
     location_start();
     check("on: the status file", access(LOC_RAM "/nbt-aa-location-status", F_OK) == 0);
     car(0, 0);
@@ -580,6 +582,30 @@ int main(void)
     }
     location_end();
     check("the status file goes", access(LOC_RAM "/nbt-aa-location-status", F_OK) != 0);
+    /* Independent switches: GPS-only vs wheel-speed-only */
+    setenv("NBT_CAR_GPS", "1", 1);
+    unsetenv("NBT_CAR_SPD");
+    location_start();
+    car(1, 1);
+    p = fresh();
+    p->script = ASK_ALL;
+    p->script_n = sizeof(ASK_ALL);
+    run(p, IAP2_WIRED, 0, 1500);
+    check("GPS only: offers GGA+RMC only, no PASCD/PAGCD", offered(p, 0) == 3 && sentences(p, "$GPGGA,") == 2 &&
+                                                            sentences(p, "$GPRMC,") == 2 && sentences(p, "$PASCD,") == 0);
+    location_end();
+    unsetenv("NBT_CAR_GPS");
+    setenv("NBT_CAR_SPD", "1", 1);
+    location_start();
+    car(1, 1);
+    p = fresh();
+    p->script = ASK_ALL;
+    p->script_n = sizeof(ASK_ALL);
+    run(p, IAP2_WIRED, 0, 1500);
+    check("wheel speed only: offers PASCD+PAGCD only, no GGA/RMC", offered(p, 0) == 24 && sentences(p, "$GPGGA,") == 0 &&
+                                                                    sentences(p, "$PASCD,") == 2);
+    location_end();
+    unsetenv("NBT_CAR_SPD");
     check("no position in the log", !strstr(g_said, "4807") && !strstr(g_said, "4811") && !strstr(g_said, "48.11"));
     /* Bluetooth CarPlayStartSession retry / timeout decision */
     check("bt start: not held, nothing to send", !iap2_bt_start_now(90000, 0, 0, 0));

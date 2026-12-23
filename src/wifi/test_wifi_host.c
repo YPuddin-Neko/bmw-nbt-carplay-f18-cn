@@ -179,7 +179,8 @@ static void test_conf(void)
     struct wifi_conf c;
     char err[160];
     wifi_conf_defaults(&c);
-    check("defaults: automatic name, channel 36", !c.ssid[0] && c.channel == 36 && !c.passphrase[0]);
+    check("defaults: automatic name, country CN, channel 149", !c.ssid[0] && !strcmp(c.country, "CN") &&
+          c.channel == 149 && !c.passphrase[0]);
     {
         char v[8] = "";
         check("the VIN out of a CDS value", vin7_from("{\"VIN\":\"WBA3A5C50CF256985\"}", v) && !strcmp(v, "F256985"));
@@ -200,8 +201,11 @@ static void test_conf(void)
     check("a full file", !wifi_conf_parse("# comment\n\nssid = My Car \npassphrase=abcdefgh1\ncountry=GB\n"
                                           "channel=auto\n", &c, err, sizeof(err)) &&
                          !strcmp(c.ssid, "My Car") && !strcmp(c.passphrase, "abcdefgh1") &&
-                         !strcmp(c.country, "GB") && c.channel == 36);
+                         !strcmp(c.country, "GB") && c.channel == 149);
     check("channel 6", !wifi_conf_parse("channel=6", &c, err, sizeof(err)) && c.channel == 6);
+    check("channel 36", !wifi_conf_parse("channel=36", &c, err, sizeof(err)) && c.channel == 36);
+    check("channel 149", !wifi_conf_parse("channel=149", &c, err, sizeof(err)) && c.channel == 149);
+    check("channel 161", !wifi_conf_parse("channel=161", &c, err, sizeof(err)) && c.channel == 161);
     check("passphrase of 7 characters refused", wifi_conf_parse("passphrase=1234567", &c, err, sizeof(err)) &&
                                                  strstr(err, "line 1"));
     check("passphrase of 64 characters refused",
@@ -213,7 +217,7 @@ static void test_conf(void)
                                                    !c.passphrase[0]);
     check("SSID of 33 bytes refused", wifi_conf_parse("ssid=123456789012345678901234567890123", &c, err,
                                                       sizeof(err)) != 0);
-    check("channel 40 refused", wifi_conf_parse("channel=40", &c, err, sizeof(err)) != 0);
+    check("channel 52 (DFS) refused", wifi_conf_parse("channel=52", &c, err, sizeof(err)) != 0);
     check("channel 14 refused", wifi_conf_parse("channel=14", &c, err, sizeof(err)) != 0);
     check("channel 13 in the US refused", wifi_conf_parse("country=US\nchannel=13", &c, err, sizeof(err)) != 0);
     check("country de refused", wifi_conf_parse("country=de", &c, err, sizeof(err)) != 0);

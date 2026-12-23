@@ -3179,8 +3179,9 @@ int openMode() {
     return 1;
 }
 
-// main thread, every 200 ms: a session that starts (see kSessionDone)
+// main thread / MOST callbacks: true only when a session is running and has delivered its first video frame
 bool sessionPictureReady() {
+    if (!sessionRunning()) return false;
     FILE* f = fopen(kStepFile, "r");
     if (!f) return false;
     char b[16] = "";
@@ -3460,7 +3461,20 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
             return;
         }
         const bool hidden = access("/fs/ram3/nbt-aa-hidden", F_OK) == 0;
-        // "Hold BACK button to open CarPlay / Android Auto" (user 2026-12-06): with or without a session (without one the
+        const bool tuiFs = access("/fs/ram3/nbt-aa-tui-fs", F_OK) == 0;
+        // When the unconnected status page is in normal view (!tuiFs), HmiMain3D handles BACK natively with zero
+        // counter spoofing or lag; only intercept BACK when fullscreen is active (live video on screen).
+        if (!hidden && !tuiFs) {
+            if (ev.down && !ev.cancel) {
+                const int fd = open("/fs/ram3/nbt-aa-leave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) { if (write(fd, "BACK", 4) < 0) {} close(fd); }
+            }
+            pthread_mutex_lock(&g_backMx);
+            g_backHeld = false;
+            pthread_mutex_unlock(&g_backMx);
+            return;
+        }
+        // "Hold BACK button to open CarPlay" (user 2026-12-06): with or without a session (without one the
         // page shows its status); the plugin has no menu entry any more, so this is the driver's way in
         const bool mayShow = ev.down && !ev.cancel && hidden &&
                              access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/hold-back-off", F_OK) != 0;
@@ -3477,13 +3491,11 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
             g_backHeld = false;
             pthread_mutex_unlock(&g_backMx);
             if (wasLong || ev.cancel) return;
-            // no session (user 2026-12-04: the main page is in full screen without one too, which keeps BACK from
-            // iDrive): a short BACK is iDrive's, sent again as a long one is (no phone to take it)
-            if (!sessionRunning()) {
+            if (!sessionPictureReady()) {
                 pthread_mutex_lock(&g_backMx);
                 leaveForIdrive(0x02, "BACK");
                 pthread_mutex_unlock(&g_backMx);
-                printf("[Knob] BACK (short), no session: for iDrive\n");
+                printf("[Knob] BACK (short), no picture yet: for iDrive\n");
                 return;
             }
             wheelKeyLine(nbt::AAK_BACK, 1, "BACK (short)");
@@ -3530,7 +3542,7 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
         // when the state had already lost the focus (car 2026-11-07: MENU without effect after a while)
         fd = open("/fs/ram3/nbt-aa-hidden", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) close(fd);
-        if (!strcmp(ev.what, "MENU")) {   // the full screen page keeps MENU from iDrive: sent again on its release
+        if (!strcmp(ev.what, "MENU") && access("/fs/ram3/nbt-aa-tui-fs", F_OK) == 0) {   // only fullscreen keeps MENU from iDrive
             pthread_mutex_lock(&g_backMx);
             leaveForIdrive(0x01, "MENU");
             g_menuHeld = true;
@@ -3549,7 +3561,7 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
     if (ev.keycode == nbt::AAK_DPAD_CENTER && ev.kind == 1) {   // kPushLongHome: short = select, long = home
         pthread_mutex_lock(&g_backMx);
         if (ev.down && !ev.cancel && access(kPushLongHome, F_OK) == 0 && access("/fs/ram3/nbt-aa-hidden", F_OK) != 0 &&
-            sessionRunning()) {
+            sessionPictureReady()) {
             g_pushHeld = true; g_pushLong = false; g_pushDownMs = nowMs();
             pthread_mutex_unlock(&g_backMx);
             return;
@@ -3566,8 +3578,8 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
         pthread_mutex_unlock(&g_backMx);
     }
     const bool release = ev.kind == 1 && !ev.down;
-    if (!release && access("/fs/ram3/nbt-aa-hidden", F_OK) == 0) {
-        printf("[Knob] %s ignored: Android Auto page not on screen\n", ev.what);
+    if (!release && (access("/fs/ram3/nbt-aa-hidden", F_OK) == 0 || !sessionPictureReady())) {
+        printf("[Knob] %s ignored: CarPlay picture not on screen\n", ev.what);
         return;
     }
     if (ev.kind == 2) n = snprintf(line, sizeof(line), "R %u %d\n", (unsigned)ev.keycode, ev.delta);
@@ -4441,7 +4453,7 @@ int main(int argc, char** argv) {
     if (!trace) if (FILE* f = fopen(kAuxSourceFile, "w")) { fprintf(f, "%04x\n", g_auxSource); fclose(f); }
     if (!trace) unlink("/fs/ram3/nbt-aa-call");
     if (trace && !most.setTap(&onTap, NULL)) return 3;
-    if (const char* v = getenv("NBT_CAR_GPS")) g_motionOn = !trace && !strcmp(v, "1");
+    if (const char* v = getenv("NBT_CAR_SPD")) g_motionOn = !trace && !strcmp(v, "1");
     if (g_motionOn && !most.setTap(&onMotionTap, NULL)) {
         g_motionOn = false;
         printf("[Motion] no message tap: no wheel counters or yaw rate for CarPlay\n");

@@ -272,7 +272,11 @@ static int send_identification(struct link* l)
     const int wl = cp->wireless || cp->wireless_offer;   /* the wireless messages and the access point */
     unsigned char b[2048], g[256];
     unsigned at = 0, gn;
-    l->loc_offer = location_enabled() && location_link(l) && l->loc_less < 2 ? LOC_GGA | LOC_RMC | (l->loc_less ? 0 : location_offers()) : 0;
+    {
+        const int gps_bits = location_gps_enabled() ? (LOC_GGA | LOC_RMC) : 0;
+        const int spd_bits = l->loc_less ? 0 : location_offers();
+        l->loc_offer = location_enabled() && location_link(l) && l->loc_less < 2 ? (gps_bits | spd_bits) : 0;
+    }
     at = prm_str(b, at, 0, CAR_NAME);
     at = prm_str(b, at, 1, "NBT");
     at = prm_str(b, at, 2, "BMW");
@@ -347,14 +351,19 @@ static int send_identification(struct link* l)
     if (l->loc_offer) {
         gn = prm_u16(g, 0, 0, 0);
         gn = prm_str(g, gn, 1, CAR_NAME);
-        gn = prm(g, gn, 17, 0, 0);
-        gn = prm(g, gn, 18, 0, 0);
+        if (l->loc_offer & LOC_GGA)
+            gn = prm(g, gn, 17, 0, 0);
+        if (l->loc_offer & LOC_RMC)
+            gn = prm(g, gn, 18, 0, 0);
         if (l->loc_offer & LOC_PASCD)
             gn = prm(g, gn, 20, 0, 0);
         if (l->loc_offer & LOC_PAGCD)
             gn = prm(g, gn, 21, 0, 0);
         at = prm(b, at, 22, g, gn);
-        say("%s: location: offered to the iPhone: GGA RMC%s%s", l->name, l->loc_offer & LOC_PASCD ? " PASCD" : "",
+        say("%s: location: offered to the iPhone:%s%s%s%s", l->name,
+            l->loc_offer & LOC_GGA ? " GGA" : "",
+            l->loc_offer & LOC_RMC ? " RMC" : "",
+            l->loc_offer & LOC_PASCD ? " PASCD" : "",
             l->loc_offer & LOC_PAGCD ? " PAGCD" : "");
     }
     /* A route guidance display (iOS 27.0.1, F07, 2026-11-24): without one in the identification the iPhone accepts
@@ -1312,7 +1321,7 @@ static void on_message(struct link* l, unsigned id, const unsigned char* p, unsi
         /* the car's position first: without the speed and yaw, then without all of it; not when the iPhone says that
          * something else is refused: the cluster's messages then, the position only if that did not help */
         if (l->loc_offer && (l->basic || location_refused(p, n))) {
-            l->loc_less = l->loc_offer & (LOC_PASCD | LOC_PAGCD) ? 1 : 2;
+            l->loc_less = (l->loc_offer & (LOC_PASCD | LOC_PAGCD)) && location_gps_enabled() ? 1 : 2;
             say("%s: location: identification again without %s", l->name, l->loc_less == 1 ? "the speed and yaw" : "it");
             send_identification(l);
             break;

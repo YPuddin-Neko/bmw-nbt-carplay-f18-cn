@@ -5,10 +5,10 @@
 # ssid        the network's name, 1 to 32 bytes; empty: "BMW " and the last 5 characters of the VIN, as the car's Bluetooth name
 # passphrase  WPA2, 8 to 63 printable characters; empty: nbt_wifi makes a random one once and keeps it in wifi.psk
 #             (the iPhone gets it over Bluetooth, nobody has to type it)
-# country     two capital letters (DE, GB, FR, US, ...): the beacon's country element
-# channel     auto (= 36), 36 (5 GHz, the default) or 1..13 (2.4 GHz; 12 and 13 not in US / CA). The head unit's own module
-#             (no stick): 1..13 is set, with auto and 36 it keeps its own
+# country     two capital letters (CN, DE, GB, FR, US, ...): the beacon's country element
+# channel     auto (= 149), 5 GHz non-DFS (36/40/44/48/149/153/157/161/165) or 1..13 (2.4 GHz; 12 and 13 not in US / CA).
+#             The head unit's own module (no stick): 1..13 is set, with auto or 5 GHz it keeps its own
 ssid=
 passphrase=
-country=DE
-channel=36
+country=CN
+channel=149
