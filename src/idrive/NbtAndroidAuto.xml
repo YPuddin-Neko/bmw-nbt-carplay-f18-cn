@@ -366,7 +366,7 @@
         <components>
           <label id="5000" model="6008" text="通过 USB 自动连接 CarPlay 的设备："><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
           <list id="4420" model="4421" action="4422"><properties><property id="6" value="41,*"/></properties></list>
-          <checkbox id="2600" action="2601" model="2602" text="降低 USB 充电电流至 500 mA（默认高电流）"/>
+          <checkbox id="2600" action="2601" model="2602" text="限制 USB 充电电流为 500 mA"/>
           <button id="4423" action="4424" model="6010" text="管理 USB 设备"/>
         </components>
       </hmiState>

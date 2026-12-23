@@ -445,15 +445,27 @@ static void start_control(struct link* l)
     unsigned char b[512], g[64];
     unsigned at, gn;
     if (!l->cp->wireless) {
-        /* 1000 mA for the iPhone; 500 with carplay.500ma (Advanced: "Charge iPhone with 500 mA"): on some cars the
-         * iPhone left USB 25 to 142 ms after the 1000 mA offer and came back at full speed, every connection (JayJay
-         * #157, #162, discussion 62); offered 500 mA it stayed (cFyt's F10, JayJay #35, 2026-12-14). Only what the
-         * iPhone is told it may draw: the port itself is not limited. Logged as JayJay3071's build logs it */
-        const unsigned ma = access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.500ma", F_OK) == 0 ? 500 : 1000;
-        say("%s: power: the iPhone may draw %u mA", l->name, ma);
-        at = prm_u16(b, 0, 0, ma);
-        at = prm_u8(b, at, 1, 1);      /* charging */
-        csm_send(l, 0xae03, b, at);
+        /* 800 mA default for F10/F18 NBT USB port (avoids 1000 mA over-current trip while charging faster than 500 mA);
+         * carplay.500ma forces 500 mA; optional carplay.ma or NBT_CP_MA overrides explicitly (0 skips update). */
+        unsigned ma = access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.500ma", F_OK) == 0 ? 500 : 800;
+        const char* env_ma = getenv("NBT_CP_MA");
+        FILE* fma = fopen("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.ma", "r");
+        if (fma) {
+            unsigned v = 0;
+            if (fscanf(fma, "%u", &v) == 1)
+                ma = v;
+            fclose(fma);
+        } else if (env_ma && env_ma[0]) {
+            ma = (unsigned)strtoul(env_ma, 0, 10);
+        }
+        if (ma > 0) {
+            say("%s: power: the iPhone may draw %u mA", l->name, ma);
+            at = prm_u16(b, 0, 0, ma);
+            at = prm_u8(b, at, 1, 1);      /* charging */
+            csm_send(l, 0xae03, b, at);
+        } else {
+            say("%s: power: PowerSourceUpdate skipped (carplay.ma=0)", l->name);
+        }
     }
     gn = prm(g, 0, 1, 0, 0);       /* NowPlaying: title, duration, album, artist, artwork id */
     gn = prm(g, gn, 4, 0, 0);
