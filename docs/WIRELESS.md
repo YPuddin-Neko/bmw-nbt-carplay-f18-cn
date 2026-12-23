@@ -23,6 +23,7 @@ Only these four sticks work. The plug-in brings its own driver for them and know
 | **TP-Link Archer T3U** (AC1300) | `2357:012d` | RTL8812BU | up to 300 Mbit/s | wireless CarPlay, F10 (2026-12-18 and 2026-12-22) |
 | **TP-Link Archer T3U Nano** (AC1300) | `2357:012e` | RTL8812BU | up to 300 Mbit/s | wireless CarPlay, X5 F15 |
 | **Mercusys MA30N** (AC1300 Nano) | `2c4e:010a` | RTL8812BU | up to 300 Mbit/s | wireless Android Auto, F11 |
+| **Edimax EW-7822ULC** (AC1200) | `7392:b822` | RTL8822BU | up to 300 Mbit/s | Linux rtw8822bu (same chip/firmware as T3U) |
 | **TP-Link Archer T2U Nano** (AC600) | `2357:011e` | RTL8821AU | up to 72 Mbit/s | wireless CarPlay, F30 |
 
 - Buying new: take one with the RTL8812BU. The picture and sound need about 5 Mbit/s, so the T2U Nano is enough too, with

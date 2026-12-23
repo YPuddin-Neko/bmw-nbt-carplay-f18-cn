@@ -366,6 +366,8 @@ static void keep_reported(unsigned session)
 #define WIFI_STICK_T3U_NANO 0x012e
 #define USB_VENDOR_MERCUSYS 0x2c4e
 #define WIFI_STICK_PRODUCT3 0x010a /* Mercusys MA30N (RTL8812BU) */
+#define USB_VENDOR_EDIMAX 0x7392
+#define WIFI_STICK_EW7822ULC 0xb822 /* Edimax EW-7822ULC (RTL8822BU) */
 static int g_stick_present; /* find_phone saw the stick */
 /* when find_phone first saw it, 0 = not there, -1 = already told to an nbt_wifi (wifi_spawn) */
 static long long g_stick_since;
@@ -650,7 +652,8 @@ again:
         char id[NBT_USB_ID_MAX + 1] = "";
         if ((u->v == USB_VENDOR_TPLINK && (u->p == WIFI_STICK_PRODUCT || u->p == WIFI_STICK_PRODUCT2 ||
                                          u->p == WIFI_STICK_T3U_NANO)) ||
-            (u->v == USB_VENDOR_MERCUSYS && u->p == WIFI_STICK_PRODUCT3)) {
+            (u->v == USB_VENDOR_MERCUSYS && u->p == WIFI_STICK_PRODUCT3) ||
+            (u->v == USB_VENDOR_EDIMAX && u->p == WIFI_STICK_EW7822ULC)) {
             g_stick_present = 1;
             continue;
         }
@@ -1689,9 +1692,10 @@ int main(int argc, char** argv)
     g_local_wifi = g_carplay && access("nbt_wifi", X_OK) == 0 && access("nbt_iapgate", X_OK) == 0 &&
                    access("nbt_btlink", X_OK) == 0;
     if (g_local_wifi)
-        printf("[native] local wireless mode: while a phone is ticked for wireless, a USB Wi-Fi stick %04x:%04x, %04x or %04x, "
-               "else the head unit's own Wi-Fi module, starts nbt_wifi (when no phone of ours and no board are plugged in)\n",
-               USB_VENDOR_TPLINK, WIFI_STICK_PRODUCT, WIFI_STICK_PRODUCT2, WIFI_STICK_T3U_NANO);
+        printf("[native] local wireless mode: while a phone is ticked for wireless, a USB Wi-Fi stick %04x:%04x/%04x/%04x, "
+               "%04x:%04x or %04x:%04x, else the head unit's own Wi-Fi module, starts nbt_wifi (when no phone of ours and no board are plugged in)\n",
+               USB_VENDOR_TPLINK, WIFI_STICK_PRODUCT, WIFI_STICK_PRODUCT2, WIFI_STICK_T3U_NANO,
+               USB_VENDOR_MERCUSYS, WIFI_STICK_PRODUCT3, USB_VENDOR_EDIMAX, WIFI_STICK_EW7822ULC);
     unlink(WIFI_SOCKET);
     unlink(NBT_AA_PHONE);
 

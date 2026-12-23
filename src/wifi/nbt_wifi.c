@@ -55,6 +55,7 @@ const struct wusb_id WUSB_IDS[] = {
     {0x2357, 0x012d, "RTL8812BU", 1},   /* TP-Link Archer T3U (Linux rtw88: rtw8822bu) */
     {0x2357, 0x012e, "RTL8812BU", 1},   /* TP-Link Archer T3U Nano */
     {0x2c4e, 0x010a, "RTL8812BU", 1},   /* Mercusys MA30N AC1300 Nano (Linux rtw88: rtw8822bu) */
+    {0x7392, 0xb822, "RTL8822BU", 1},   /* Edimax EW-7822ULC AC1200 (Linux rtw88: rtw8822bu) */
     {0, 0, 0, 0}};
 /* BMW's media launcher (vdev-medialaunch) probes a USB device it does not know 2 to 3 s after it appears, with a USB
  * reset (usbd_reset_device; car 2026-12-16, three plug-ins of the T3U: in rtw88's first second of starting it). An
