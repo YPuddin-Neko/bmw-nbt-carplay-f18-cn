@@ -52,18 +52,22 @@
 #define LWIP_HAVE_LOOPIF 0
 #define LWIP_STATS 0
 
-/* TCP: one fast link (USB), video in one direction */
+/* TCP: high-throughput video receiver over USB NCM or local 5 GHz Wi-Fi (SACK + window scaling for fast Wi-Fi loss recovery) */
 #define TCP_MSS 1440
-#define TCP_WND 65535
+#define LWIP_WND_SCALE 1
+#define TCP_RCV_SCALE 2
+#define TCP_WND (128 * 1024)
+#define TCP_WND_UPDATE_THRESHOLD (4 * TCP_MSS)
 #define TCP_SND_BUF 65535
 #define TCP_SND_QUEUELEN 128
 #define TCP_QUEUE_OOSEQ 1
+#define LWIP_TCP_SACK_OUT 1
 #define LWIP_TCP_KEEPALIVE 1
 #define MEMP_NUM_TCP_PCB 16
 #define MEMP_NUM_TCP_PCB_LISTEN 8
 #define MEMP_NUM_UDP_PCB 16
 #define MEMP_NUM_NETCONN 32
-#define PBUF_POOL_SIZE 256
+#define PBUF_POOL_SIZE 512
 #define PBUF_POOL_BUFSIZE 1536
 
 /* threads and sockets */
@@ -88,7 +92,7 @@
 #define SO_REUSE 1
 #define LWIP_NETCONN_SEM_PER_THREAD 1
 #define LWIP_NETCONN_FULLDUPLEX 1
-#define LWIP_TCP_TIMESTAMPS 0
+#define LWIP_TCP_TIMESTAMPS 1
 
 #define LWIP_CHECKSUM_ON_COPY 0
 #define LWIP_NETIF_STATUS_CALLBACK 0

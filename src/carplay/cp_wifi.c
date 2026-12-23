@@ -189,6 +189,11 @@ static void* run(void* arg)
             continue;
         }
         said = 0;
+        {
+            const int sbuf = 262144;
+            setsockopt(s, SOL_SOCKET, SO_SNDBUF, &sbuf, sizeof(sbuf));
+            setsockopt(s, SOL_SOCKET, SO_RCVBUF, &sbuf, sizeof(sbuf));
+        }
         pthread_mutex_lock(&g_m);
         g_sock = s;
         pthread_mutex_unlock(&g_m);

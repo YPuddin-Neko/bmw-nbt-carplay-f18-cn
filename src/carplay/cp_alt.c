@@ -34,14 +34,18 @@
 #define ALT_W 1280
 #define ALT_H 200
 #define ALT_URL "maps:/car/instrumentcluster/instructioncard?showETA=yes&maneuverLayout=topAligned"
+#ifndef FLAG_WAZE
+#define FLAG_WAZE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.altscreen"
+#endif
 #ifndef FLAG_NAV_OFF
 #define FLAG_NAV_OFF "/var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-nav-off"
 #endif
 
-/* always unless the arrows are off (an option, decoder.screennav, until 2026-12-21) */
+/* Opt-in via carplay.altscreen: native iAP2 route guidance (5201/5202) drives the cluster for Apple/Baidu/Amap, while
+ * declaring a second AltScreen display in /info and SETUP causes ~2.5 s app-transition stalls on iOS 27. */
 static int reader_on(void)
 {
-    return access(FLAG_NAV_OFF, F_OK) != 0;
+    return access(FLAG_WAZE, F_OK) == 0 && access(FLAG_NAV_OFF, F_OK) != 0;
 }
 
 void alt_display(struct bp* displays)

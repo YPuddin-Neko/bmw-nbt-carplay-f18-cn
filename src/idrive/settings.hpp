@@ -167,7 +167,7 @@ const char* const kSideAbout[]={"根据车辆方向盘位置自动适配界面�
                                 "主驾驶位在车辆右侧（港澳/英日）"};
 const char* const kSchemeValues[]={"auto","day","night"};          // patch 57: night mode
 const char* const kSchemeShown[]={"自动","始终浅色","始终深色"};
-const char* const kSchemeAbout[]={"根据原车大灯开关自动切换浅色或深色","始终使用浅色外观",
+const char* const kSchemeAbout[]={"由 CarPlay 自行管理浅色或深色外观","始终使用浅色外观",
                                   "始终使用深色外观"};
 const char* const kAudioSourceValues[]={"f3","f6"};                // native_service (audio_source_f6)
 const char* const kAudioSourceShown[]={"自动","兼容模式"};

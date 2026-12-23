@@ -547,6 +547,24 @@ static void format(struct bp* list, int type, const char* audio_type, unsigned l
  * (oem_icon_car: the NBT's iPod logo, read from the head unit at each start; no picture is shipped); a plain round
  * one drawn here. Not car-tested. */
 #define OEM_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT/"
+#define COLOR_SCHEME_FILE OEM_DIR "color-scheme"
+#define NIGHT_AUTO_FILE OEM_DIR "carplay.night-auto"
+#define HEADLIGHTS_FILE "/fs/ram3/nbt-aa-headlights"
+
+/* Only declare explicit UI/map appearance control and send setNightMode when the user explicitly chose Day/Night in
+ * color-scheme, or opted into headlight-driven switching via carplay.night-auto. In default Automatic mode, leave
+ * appearance to iOS CarPlay so headlights-off does not force a bright white Liquid Glass dock in dark mode. */
+static int appearance_controlled(void)
+{
+    char b[32];
+    const int n = file_read(COLOR_SCHEME_FILE, b, sizeof(b) - 1);
+    if (n > 0) {
+        b[n] = 0;
+        if (!strncmp(b, "night", 5) || !strncmp(b, "day", 3))
+            return 1;
+    }
+    return access(NIGHT_AUTO_FILE, F_OK) == 0;
+}
 
 /* Wired media formats (2026-12-13). The main output on input_multich_0 (f3) plays 16-bit 44.1 kHz, and with both rates
  * offered the iPhone sent music at 44.1 kHz mostly, but at times at 48 kHz (a user's log, 2026-12-12: media switched
@@ -895,13 +913,12 @@ static struct bp* info_plist(const struct session* s)
      * Apple's AirPlay constants, xcertplay only uses 1) */
     bp_set(disp, "features", bp_int(0x02));
     bp_set(disp, "primaryInputDevice", bp_int(3));
-    /* the initial UI and map appearance: automatic (0), so the iPhone follows setNightMode (see airplay_night_poll);
-     * the keys ChairPlay (GPL-3.0, upstream docs/TANG21_APPEARANCE.md: car-tested there, CarPlay followed the head
-     * unit's light / dark only once these were declared) sends, written here again */
-    bp_set(disp, "uiAppearanceMode", bp_int(0));
-    bp_set(disp, "uiAppearanceSetting", bp_int(0));
-    bp_set(disp, "mapAppearanceMode", bp_int(0));
-    bp_set(disp, "mapAppearanceSetting", bp_int(0));
+    if (appearance_controlled()) {
+        bp_set(disp, "uiAppearanceMode", bp_int(0));
+        bp_set(disp, "uiAppearanceSetting", bp_int(0));
+        bp_set(disp, "mapAppearanceMode", bp_int(0));
+        bp_set(disp, "mapAppearanceSetting", bp_int(0));
+    }
     list = bp_set(disp, "viewAreas", bp_array());
     area = bp_add(list, bp_dict());
     {
@@ -1427,18 +1444,11 @@ void airplay_request_ui(const char* url)
     say("airplay: %s %s", show ? "showUI" : "requestUI", url && *url ? url : "(CarPlay's home)");
 }
 
-/* Night mode (user 2026-12-06: "Color scheme" in Advanced, color-scheme in the package: "day" / "night"; none =
- * Automatic, by the headlights as for Android Auto: the HMI plugin writes CDS controls.headlights to
- * /fs/ram3/nbt-aa-headlights as '{"headlights":N}', 0 = day). The iPhone is told with the command setNightMode
- * {params: {nightMode: bool}} on the event connection, once it is up and whenever the value changes (checked once a
- * second, airplay_night_poll from nbt_carplay's watch thread), as ChairPlay (GPL-3.0, upstream AirPlaySession
- * setNightMode: a pending value sent when the event channel is ready) does; /info declares the automatic UI and map
- * appearance it needs (the display's uiAppearance* / mapAppearance* keys). Not car-tested here. */
-#define COLOR_SCHEME_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/color-scheme"
-#define HEADLIGHTS_FILE "/fs/ram3/nbt-aa-headlights"
+/* Night mode: color-scheme "day" / "night" explicitly drives setNightMode; default Automatic leaves appearance to iOS
+ * CarPlay unless carplay.night-auto is present to follow CDS controls.headlights (/fs/ram3/nbt-aa-headlights). */
 static int g_night_told = -1;   /* what the iPhone was told on this event connection; -1 nothing yet */
 
-/* 1 night, 0 day, -1 unknown (Automatic without the headlights' value: the iPhone keeps its own) */
+/* 1 night, 0 day, -1 untouched (iPhone keeps its own appearance) */
 static int night_wanted(const char** why)
 {
     char b[96];
@@ -1449,6 +1459,8 @@ static int night_wanted(const char** why)
         if (!strncmp(b, "night", 5)) { *why = "Color scheme: Night"; return 1; }
         if (!strncmp(b, "day", 3)) { *why = "Color scheme: Day"; return 0; }
     }
+    if (access(NIGHT_AUTO_FILE, F_OK) != 0)
+        return -1;
     n = file_read(HEADLIGHTS_FILE, b, sizeof(b) - 1);
     if (n <= 0)
         return -1;
@@ -1977,7 +1989,7 @@ static void setup_session(struct session* s, const struct bp* d, struct response
         g_alt = s->alt_on;
         if (g_alt)
             bp_add(features, bp_str("altScreen"));
-        say("airplay: AltScreen %s", g_alt ? "enabled" : !offered ? "not offered by the iPhone" : "not wanted (Waze arrows off)");
+        say("airplay: AltScreen %s", g_alt ? "enabled" : !offered ? "not offered by the iPhone" : "not wanted (opt-in off)");
     }
     if (asked && asked->type == BP_ARRAY)
         for (i = 0; i < asked->n; ++i) {
