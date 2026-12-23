@@ -248,16 +248,128 @@ ENGLISH = {
     301: 'Uninstall CarPlay / Android Auto support?',
     302: 'Could not queue the uninstall',
 }
+CHINESE = {
+    1: 'CarPlay / Android Auto',
+    2: '请通过 USB 连接手机',
+    3: '未连接手机',
+    4: '正在启动...',
+    5: '设备已连接',
+    6: '请重新插拔手机',
+    7: '不支持的设备',
+    8: '服务未运行',
+    9: '请仅连接一部手机',
+    10: '画面模式',
+    11: '分屏显示',
+    12: '全屏显示',
+    13: '提示：16:9 + 分屏显示',
+    14: '宽屏模式：画面略柔和',
+    15: '切换需重新插拔手机',
+    16: '分屏显示（当前）',
+    17: '全屏显示（当前）',
+    18: '画面模式已保存',
+    19: '重启服务',
+    20: '正在重启服务',
+    21: '重启主机',
+    22: '确定立即重启主机？',
+    23: '立即重启',
+    24: '正在重启主机...',
+    25: '开机 30 秒后再试',
+    26: '重启已在进行中',
+    27: '请重新打开此页面',
+    28: '无法连接诊断服务',
+    29: '主机拒绝重启请求',
+    30: '诊断服务无响应',
+    31: '开机自动启动：开',
+    32: '开机自动启动：关',
+    33: '设置已保存',
+    34: '开机自动启动',
+    35: '启动时显示信息窗：开',
+    36: '启动时显示信息窗：关',
+    37: '启动时显示信息窗',
+    38: '解码器：软件解码',
+    39: '解码器：硬件解码',
+    40: '解码器',
+    41: '信息窗尺寸：全宽',
+    42: '信息窗尺寸：紧凑',
+    43: '信息窗尺寸：仅行程',
+    44: '信息窗尺寸：仅车辆',
+    45: '信息窗尺寸',
+    46: '请重启主机生效',
+    50: '设置',
+    52: '恢复默认',
+    53: '确定恢复所有默认设置？',
+    54: '是',
+    55: '否',
+    56: '重启主机',
+    57: 'Apple CarPlay',
+    58: 'Android Auto',
+    59: '切换手机音频',
+    60: '切换 CarPlay 音频',
+    61: '切换 Android Auto 音频',
+    62: 'CarPlay 设置',
+    63: 'Android Auto 设置',
+    67: '按 OPTION 键进入',
+    68: 'CarPlay 设置',
+    69: 'Android Auto 设置',
+    79: 'CarPlay / AA 设置',
+    80: '带 * 选项需在“系统 -> 重启主机”后生效',
+    109: '长按 BACK 键返回',
+    110: 'iDrive 上一界面',
+    144: '关于',
+    145: 'NBT AACP · 宝马 NBT CarPlay / Android Auto',
+    146: '\u00a9 2026 Valentin Radu. All rights reserved.',
+    147: 'https://github.com/valinet/nbt-aacp',
+    148: '自由软件，仅供非商业用途。',
+    150: '重启并切换到槽位 A',
+    151: '重启并切换到槽位 B',
+    152: '重启主机并切换到槽位 A？',
+    153: '重启主机并切换到槽位 B？',
+    162: '日志记录',
+    163: '* 需重启主机后生效',
+    204: '航位推算',
+    205: '重置航位推算学习',
+    206: '确定重置航位推算学习数据？',
+    230: '连接',
+    231: '显示',
+    232: '声音',
+    233: '操控交互',
+    234: '导航',
+    235: '系统',
+    236: '有线连接（USB）',
+    237: '无线连接（蓝牙 + Wi-Fi）',
+    238: '通过 USB 自动连接的设备：',
+    240: '管理 USB 设备',
+    241: '忘记以下 USB 设备：',
+    242: '确定',
+    243: '通过无线自动连接的手机：',
+    245: '管理蓝牙设备',
+    251: '连接时自动切到前台',
+    252: '请重启主机以使更改生效。',
+    257: '保持原车蓝牙电话',
+    263: '画面布局',
+    268: '驾驶位方向',
+    269: '外观模式',
+    277: '行车信息悬浮窗',
+    282: '音量提示样式',
+    284: '音频播放通道',
+    285: '会话期间透传实体按键',
+    290: '实体按键透传',
+    298: '车标按键行为',
+    299: '开发者选项',
+    300: '卸载',
+    301: '确定卸载 CarPlay / Android Auto？',
+    302: '无法预约卸载任务',
+}
 # "Android Auto DPI" (Developer Options, user 2026-12-08): the gauge's text by its value, 100 .. 200 in 10 DPI steps
 # (aa_entry_plugin.cpp kDpi: DPI_FIRST + step)
 DPI_FIRST = 164
-for texts, row in ((ENGLISH, 'Android Auto DPI: %d'), (GERMAN, 'Android Auto DPI: %d')):
+for texts, row in ((ENGLISH, 'Android Auto DPI: %d'), (GERMAN, 'Android Auto DPI: %d'), (CHINESE, 'Android Auto DPI：%d')):
     for i in range(11):
         texts[DPI_FIRST + i] = row % (100 + 10 * i)
 # "Audio gain" (Sound, user 2026-12-08): the gauge's text by its value, -24 .. +24 dB in 3 dB steps
 # (aa_entry_plugin.cpp kGain: GAIN_FIRST + step; 175 .. 191, 183 = 0 dB)
 GAIN_FIRST = 175
-for texts, prefix in ((ENGLISH, 'Audio gain'), (GERMAN, 'Lautstaerke')):
+for texts, prefix in ((ENGLISH, 'Audio gain'), (GERMAN, 'Lautstaerke'), (CHINESE, '音频增益')):
     for i in range(17):
         db = -24 + 3 * i
         texts[GAIN_FIRST + i] = '%s: %s dB' % (prefix, '0' if db == 0 else '%+d' % db)
@@ -267,19 +379,27 @@ for texts, prefix in ((ENGLISH, 'Audio gain'), (GERMAN, 'Lautstaerke')):
 HOLD_PAD = 30   # 20 until 2026-12-04 (car: "Device connected" lost its "Devi")
 HOLD_FIRST = 70
 HOLD_STATUS = (2, 3, 4, 5, 6, 7, 8, 9, 46)
-for texts in (GERMAN, ENGLISH):
+for texts in (GERMAN, ENGLISH, CHINESE):
     for i, base in enumerate(HOLD_STATUS):
         texts[HOLD_FIRST + i] = ' ' * HOLD_PAD + texts[base].strip() if texts[base].strip() else texts[base]
     # the two lines under the status, where the settings are (user 2026-12-04): "Press OPTION for" (67), then
     # "Settings." (79; 68 / 69 kept as aliases); under them what a long BACK does (109 / 110, user 2026-12-06); padded alike
     for i in (67, 68, 69, 79, 109, 110):
         texts[i] = ' ' * HOLD_PAD + texts[i]
-languages = ['de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru']
+languages = [
+    'de', 'en-UK', 'en-US', 'es-US', 'es-ES', 'fr-FR', 'fr-CA', 'it', 'pt', 'ru',
+    'zh', 'zh-CN', 'zh-TW', 'zh-HK', 'zh-Hans', 'zh-Hant', 'zh_CN',
+]
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Texts.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
     for language in languages:
-        texts = GERMAN if language == 'de' else ENGLISH
+        if language == 'de':
+            texts = GERMAN
+        elif language.startswith('zh'):
+            texts = CHINESE
+        else:
+            texts = ENGLISH
         body = '100000=' + language + '\n' + ''.join('%d=%s\n' % (k, v) for k, v in sorted(texts.items()))
-        archive.writestr(language + '.txt', body)
+        archive.writestr(language + '.txt', body.encode('utf-8'))
 with zipfile.ZipFile(output / 'NbtAndroidAuto_ALL_Images.zip', 'w'):
     pass
 print('Local package resources created:', output)

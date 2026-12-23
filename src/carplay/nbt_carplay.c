@@ -751,6 +751,11 @@ int main(int argc, char** argv)
     }
     if (g_opt.fps < 15 || g_opt.fps > 60 || g_opt.seconds < 0)
         return usage();
+    if (g_opt.width == 1280 && g_opt.height == 480 &&
+        access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.compact", F_OK) == 0) {
+        g_opt.width_mm = 305;
+        g_opt.height_mm = 114;
+    }
     signal(SIGTERM, stopped);
     signal(SIGINT, stopped);
     signal(SIGPIPE, SIG_IGN);

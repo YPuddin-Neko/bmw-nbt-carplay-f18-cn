@@ -55,6 +55,31 @@ static int g_rate = 48000;
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
 #define PROMPT_READY "/fs/ram3/nbt-aa-prompt-ready"
 #define PROMPT_MUTE_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/prompts-mute"
+#define PROMPT_BOOST_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/carplay.prompt-boost"
+
+static int g_prompt_boost_on;
+static long long g_prompt_boost_checked;
+
+static int prompt_boost_active(void)
+{
+    const long long now = ms_now();
+    if (now - g_prompt_boost_checked >= 1000) {
+        g_prompt_boost_checked = now;
+        g_prompt_boost_on = access(PROMPT_BOOST_FILE, F_OK) == 0;
+    }
+    return g_prompt_boost_on;
+}
+
+static int boost_prompt_sample(int s)
+{
+    /* +2.0 dB (~1.2589x = 322/256) with soft-knee protection above 24000 */
+    int v = (s * 322 + (s >= 0 ? 128 : -128)) / 256;
+    if (v > 24000)
+        v = 24000 + (v - 24000) / 2;
+    else if (v < -24000)
+        v = -24000 + (v + 24000) / 2;
+    return v;
+}
 
 int a2i_load(struct a2i* a)
 {
@@ -1347,9 +1372,17 @@ static void mix_main(short* o, unsigned frames)
             g_m_tail_r = g_m_last_r;
         }
         if (m && !g_calls && g_m_fade == 1.0 && g_duck == 1.0) {
+            if (p && prompt_boost_active()) {
+                pl = boost_prompt_sample(pl);
+                pr = boost_prompt_sample(pr);
+            }
             l = ml + pl;   /* what the line below gives then (x 1.0 + tail x 0.0), without two float to int */
             r = mr + pr;
         } else {
+            if (p && prompt_boost_active()) {
+                pl = boost_prompt_sample(pl);
+                pr = boost_prompt_sample(pr);
+            }
             l = (int)(g_m_last_l * g_duck) + pl;
             r = (int)(g_m_last_r * g_duck) + pr;
         }
@@ -1366,11 +1399,14 @@ static void mix_prompt(short* o, unsigned frames)
 {
     unsigned i;
     const int gain = g_gain_q12;
+    const int boost = prompt_boost_active();
     pthread_mutex_lock(&g_m);
     for (i = 0; i < frames; ++i) {
         int l = 0, r = 0;
-        if (g_elsewhere && g_ready)
-            q_take(&g_q[Q_PROMPT], &l, &r);
+        if (g_elsewhere && g_ready && q_take(&g_q[Q_PROMPT], &l, &r) && boost) {
+            l = boost_prompt_sample(l);
+            r = boost_prompt_sample(r);
+        }
         lim_process(&g_prompt_lim, &l, &r, gain);
         clamp(&l);
         clamp(&r);

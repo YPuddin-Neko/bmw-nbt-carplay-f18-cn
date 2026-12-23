@@ -83,6 +83,7 @@
 #include "libavutil/pixdesc.h"
 #include "nbt_hwdec.h"
 #include "nbt_panel_font.h"
+#include "nbt_panel_font_cjk.h"
 #include "nbt_boot_picture.h"
 #include "nbt_picture_stale.h"
 #include "nbt_screen_nav.h"
@@ -774,11 +775,80 @@ static int panel_glyph(unsigned char c)
     return c >= 32 && c <= 126 ? c - 32 : c == 0xb0 ? 95 : c >= 1 && c <= 12 ? 95 + c : '?' - 32;
 }
 
+static int osd_lang_en(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        const char* e = getenv("NBT_OSD_LANG");
+        cached = (e && !strcmp(e, "en")) ? 1 : 0;
+    }
+    return cached;
+}
+
+/* Decode one character (ASCII, icon 1..12, Latin-1 0xb0 degree sign, or UTF-8 CJK glyph from nbt_panel_font_cjk.h).
+ * Returns 1 if a CJK glyph was matched (caller skips double-pass faux bold on medium-weight CJK strokes). */
+static int panel_next_glyph(const char** tp, int* adv, int* left, int* width, const unsigned char** bits)
+{
+    const unsigned char* s = (const unsigned char*)*tp;
+    const unsigned char c = *s;
+    if (c < 0x80 || c == 0xb0) {
+        const int g = panel_glyph(c);
+        *tp += 1;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+    unsigned cp = '?';
+    unsigned n = 1;
+    if ((c & 0xe0) == 0xc0 && (s[1] & 0xc0) == 0x80) {
+        cp = ((unsigned)(c & 0x1f) << 6) | (s[1] & 0x3f);
+        n = 2;
+    } else if ((c & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
+        cp = ((unsigned)(c & 0x0f) << 12) | ((unsigned)(s[1] & 0x3f) << 6) | (s[2] & 0x3f);
+        n = 3;
+    } else if ((c & 0xf8) == 0xf0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
+        cp = '?';
+        n = 4;
+    }
+    *tp += n;
+    if (cp == 0xb0) {
+        const int g = 95;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+    for (int i = 0; i < PANEL_CJK_COUNT; ++i) {
+        if (panel_cjk_glyphs[i].cp == cp) {
+            *adv = panel_cjk_glyphs[i].advance;
+            *left = panel_cjk_glyphs[i].left;
+            *width = panel_cjk_glyphs[i].width;
+            *bits = panel_cjk_bits + panel_cjk_glyphs[i].offset;
+            return 1;
+        }
+    }
+    {
+        const int g = '?' - 32;
+        *adv = panel_glyphs[g].advance;
+        *left = panel_glyphs[g].left;
+        *width = panel_glyphs[g].width;
+        *bits = panel_bits + panel_glyphs[g].offset;
+        return 0;
+    }
+}
+
 static int panel_width(const char* t)
 {
     int w = 0;
-    for (; *t; ++t)
-        w += panel_glyphs[panel_glyph((unsigned char)*t)].advance;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        w += adv;
+    }
     return w;
 }
 
@@ -786,10 +856,11 @@ static int panel_width(const char* t)
 static void panel_text_at(const char* t, int x, int top, int align)
 {
     x -= align == 1 ? panel_width(t) / 2 : align == 2 ? panel_width(t) : 0;
-    for (; *t; ++t) {
-        const int g = panel_glyph((unsigned char)*t);
-        const unsigned char* bits = panel_bits + panel_glyphs[g].offset;
-        const int gw = panel_glyphs[g].width, gx = x + panel_glyphs[g].left;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        const int gx = x + left;
         for (int row = 0; row < PANEL_FONT_HEIGHT; ++row) {
             const int y = top + row;
             if (y < 0 || y >= g_panel.h)
@@ -805,7 +876,7 @@ static void panel_text_at(const char* t, int x, int top, int align)
                     *d = (uint8_t)v;
             }
         }
-        x += panel_glyphs[g].advance;
+        x += adv;
     }
 }
 
@@ -949,7 +1020,9 @@ static void panel_compose(void)
                 started[0] = 0;
             }
         }
-        const char* const title = !paged ? "Trip computer" : g_panel.page == 2 ? "Vehicle" : "Trip";
+        const char* const title = osd_lang_en()
+            ? (!paged ? "Trip computer" : g_panel.page == 2 ? "Vehicle" : "Trip")
+            : (!paged ? "行车电脑" : g_panel.page == 2 ? "车辆" : "行程");
         panel_text_at(title, R, PANEL_PAD_Y, 0);
         if (avg[0])
             panel_text_at(avg, L, PANEL_PAD_Y, 2);
@@ -1182,14 +1255,7 @@ enum { VOL_DARK = 10, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
 #define NOTICE_CORNER VOL_TRACK
 #include "nbt_notice.h"
 static int g_notice_colour;   /* the colour entry 0 holds now (g_notice_rgb) */
-static const unsigned char g_vol_rgb[6][3] = {
-    {26, 29, 31},     /* VOL_DARK: the panel */
-    {83, 86, 87},     /* VOL_LIGHT: the panel's 1 px outline, as the box's: a quarter of the way to white */
-    {180, 190, 192},  /* VOL_EDGE: the bar's outline */
-    {4, 8, 12},       /* VOL_TRACK: the bar's empty part */
-    {250, 246, 196},  /* VOL_CREAM: the bar's fill */
-    {252, 253, 246},  /* VOL_PALE: the fill's edges and bright end, the speaker */
-};
+#include "nbt_vol_oem.h"
 /* Opt-in compact top pill palette (decoder.volpill): neutral obsidian/white, immune to R/B swap. */
 static const unsigned char g_vol_pill_rgb[6][3] = {
     {16, 18, 22},     /* VOL_DARK: obsidian glass pill (also notice bg) */
@@ -1435,11 +1501,13 @@ static void sub_palette_make(uint8_t palette[48])
     const double fg = luma > 128 ? 0 : 255, n = SUB_BOX_STEPS - 1;
     sub_ycrcb(0, 0, 0, palette);
     for (int k = 0; k < SUB_BOX_STEPS; ++k)
-        sub_ycrcb(g_bg_r + (fg - g_bg_r) * k / n, g_bg_g + (fg - g_bg_g) * k / n, g_bg_b + (fg - g_bg_b) * k / n,
+        sub_ycrcb(g_bg_b + (fg - g_bg_b) * k / n, g_bg_g + (fg - g_bg_g) * k / n, g_bg_r + (fg - g_bg_r) * k / n,
                   palette + 3 * (SUB_BOX_FIRST + k));
     const unsigned char (*const vrgb)[3] = g_vol.pill ? g_vol_pill_rgb : g_vol_rgb;
+    /* Swap R and B on input to compensate for OnSubPicturePalette [R,G,B,A] vs PutBitsIndexed [B,G,R,A], so OEM
+     * champagne gold (VOL_CREAM) renders warm gold instead of pale blue. */
     for (int k = 0; k < 6; ++k)
-        sub_ycrcb(vrgb[k][0], vrgb[k][1], vrgb[k][2], palette + 3 * (VOL_DARK + k));
+        sub_ycrcb(vrgb[k][2], vrgb[k][1], vrgb[k][0], palette + 3 * (VOL_DARK + k));
     if (g_notice_colour) {   /* OnSubPicturePalette writes [R, G, B, 0xff] from (Y, Cr, Cb) without clamping, while
                               * NVVAOutputSurfacePutBitsIndexed reads little-endian 0xAARRGGBB ([B, G, R, A]). Swap
                               * R and B on input so the output stays in 0-255 (swapping Cr/Cb after sub_ycrcb wrapped
@@ -1616,27 +1684,21 @@ static void box_take(void)
  * not measured), only while Android Auto's window is shown (otherwise iDrive's own popup is on screen).
  * decoder.novolume (file in the package): never shown. */
 #define VOL_FILE "/fs/ram3/nbt-aa-volume"
-enum { VOL_W = 540, VOL_H = 84, VOL_SHOW_MS = 3000, VOL_POLL_MS = 50 };
-enum { VOL_ICON_X = 48, VOL_ICON_W = 22, VOL_ICON_H = 26 };
-enum { VOL_BAR_X = 108, VOL_BAR_Y = 11, VOL_BAR_W = VOL_W - VOL_BAR_X - 50, VOL_BAR_H = 22, VOL_GLOW = 12 };
-enum { VOL_TEXT_TOP = 40 };   /* the name's glyph box (its capitals from about 5 px lower) */
-enum { VOL_RADIUS = PANEL_RADIUS, VOL_ALPHA = 12 };   /* corners as the box's; the panel's opacity (of 15) */
-/* dismissed: faded out in VOL_FADE_STEPS uploads over VOL_FADE_MS (user 2026-11-27) */
-enum { VOL_FADE_MS = 300, VOL_FADE_STEPS = 6 };
 static uint8_t g_vol_faded[VOL_W * VOL_H];
 static uint8_t g_vol_px[VOL_W * VOL_H];
 static uint8_t g_vol_text[VOL_W * VOL_H];   /* the name's coverage */
 
-/* the name into g_vol_text: bold = each glyph twice, the second 1 px to the right */
+/* the name into g_vol_text: bold = each Latin glyph twice (1 px apart); CJK glyphs are medium weight already */
 static void vol_text(const char* t, int x, int top)
 {
     memset(g_vol_text, 0, sizeof(g_vol_text));
-    for (; *t; ++t) {
-        const int g = panel_glyph((unsigned char)*t);
-        const unsigned char* bits = panel_bits + panel_glyphs[g].offset;
-        const int gw = panel_glyphs[g].width;
-        for (int pass = 0; pass < 2; ++pass) {
-            const int gx = x + panel_glyphs[g].left + pass;
+    while (*t) {
+        int adv, left, gw;
+        const unsigned char* bits;
+        const int is_cjk = panel_next_glyph(&t, &adv, &left, &gw, &bits);
+        const int passes = is_cjk ? 1 : 2;
+        for (int pass = 0; pass < passes; ++pass) {
+            const int gx = x + left + pass;
             for (int row = 0; row < PANEL_FONT_HEIGHT; ++row)
                 for (int col = 0; col < gw; ++col) {
                     const int px = gx + col, py = top + row;
@@ -1647,13 +1709,13 @@ static void vol_text(const char* t, int x, int top)
                         *d = bits[row * gw + col];
                 }
         }
-        x += panel_glyphs[g].advance;
+        x += adv;
     }
 }
 
 /* Opt-in compact CarPlay-style top pill (decoder.volpill): 376 x 48, full-radius pill centred across the non-dock
  * area at y = 14, sliding down with cubic ease-out + fade-in and sliding back up on dismiss. Reuses the same static
- * pixel buffers as the stock 540 x 84 popup (376 x 48 < 540 x 84). */
+ * pixel buffers as the OEM 608 x 91 popup (376 x 48 < 608 x 91). */
 enum { PILL_W = 376, PILL_H = 48, PILL_RADIUS = 24, PILL_ALPHA = 13 };
 enum { PILL_SHOW_MS = 1800, PILL_IN_MS = 180, PILL_OUT_MS = 220 };
 enum { PILL_Y_TARGET = 14, PILL_Y_START = -24, PILL_Y_END = -18 };
@@ -1672,7 +1734,15 @@ static int pill_text_width(const char* t)
     return w;
 }
 
-/* Centred: stock at 2/3 height (clear of navbar), pill at top centred across the non-dock area. */
+static int vol_y(void)
+{
+    if (g_vol.pill)
+        return PILL_Y_TARGET;
+    return g_sub.fh == 480 ? 280 : g_sub.fh * 2 / 3 - VOL_H / 2;
+}
+
+/* Centred at OEM x=336 on 1280x480 (kept clear of phone navbar and nudged past the trip box if overlapping),
+ * or top-centred across the non-dock area in pill mode. */
 static int vol_x(void)
 {
     if (g_vol.pill) {
@@ -1685,20 +1755,30 @@ static int vol_x(void)
             x = g_sub.fw - PILL_W;
         return x;
     }
-    const int x = (g_sub.fw - VOL_W) / 2;
-    if (!g_lay.right && x < g_lay.bar)
-        return g_lay.bar;
-    if (g_lay.right && x + VOL_W > g_sub.fw - g_lay.bar)
-        return g_sub.fw - g_lay.bar - VOL_W;
-    return x;
+    int x = (g_sub.fw - VOL_W) / 2;
+    const int min_x = g_lay.right ? 0 : g_lay.bar;
+    const int max_x = (g_lay.right ? g_sub.fw - g_lay.bar : g_sub.fw) - VOL_W;
+    if (x < min_x)
+        x = min_x;
+    if (x > max_x)
+        x = max_x;
+    if (g_sub.box_in) {
+        const int vy = vol_y();
+        const int v_over = vy < g_sub.y + g_panel.h && vy + VOL_H > g_sub.y;
+        const int h_over = x < g_sub.x + g_panel.w && x + VOL_W > g_sub.x;
+        if (v_over && h_over) {
+            const int right_x = g_sub.x + g_panel.w + 8;
+            const int left_x = g_sub.x - VOL_W - 8;
+            if (right_x <= max_x && right_x >= min_x)
+                x = right_x;
+            else if (left_x >= min_x && left_x <= max_x)
+                x = left_x;
+        }
+    }
+    return x < 0 ? 0 : x;
 }
 
-static int vol_y(void)
-{
-    return g_vol.pill ? PILL_Y_TARGET : g_sub.fh * 2 / 3 - VOL_H / 2;
-}
-
-/* squared distance of the point from the segment a-b */
+/* squared distance of the point from the segment a-b (used by pill_icon) */
 static double seg_dist2(double px, double py, double ax, double ay, double bx, double by)
 {
     const double dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
@@ -1708,42 +1788,7 @@ static double seg_dist2(double px, double py, double ax, double ay, double bx, d
     return ex * ex + ey * ey;
 }
 
-/* the speaker: a magnet (a small box) and a cone, 2 px outlines, as the stock icon; muted: a slash across */
-static int vol_speaker(double x, double y, int muted)
-{
-    static const double pts[][2] = {{1.5, 8.5}, {7.5, 8.5}, {19.5, 1.5}, {19.5, 24.5}, {7.5, 17.5}, {1.5, 17.5}};
-    const int n = (int)(sizeof(pts) / sizeof(pts[0]));
-    for (int i = 0; i < n; ++i) {
-        const double* a = pts[i];
-        const double* b = pts[(i + 1) % n];
-        if (seg_dist2(x, y, a[0], a[1], b[0], b[1]) <= 1.0)
-            return 1;
-    }
-    if (seg_dist2(x, y, 7.5, 8.5, 7.5, 17.5) <= 1.0)   /* where the magnet meets the cone */
-        return 1;
-    return muted && seg_dist2(x, y, -1, 26, 22, 0) <= 1.21;
-}
-
-/* rounded corners, as the box's (shape_samples): coverage of the pixel (of 16, 4 x 4 samples) by the shape, or by
- * the same shape inset px inside it */
-static int vol_cover(int col, int row, double inset)
-{
-    int in = 0;
-    const double r = VOL_RADIUS - inset;
-    for (int sy = 0; sy < 4; ++sy)
-        for (int sx = 0; sx < 4; ++sx) {
-            const double x = col + (sx + 0.5) / 4, y = row + (sy + 0.5) / 4;
-            if (x < inset || y < inset || x > VOL_W - inset || y > VOL_H - inset)
-                continue;
-            const double cx = x < VOL_RADIUS ? VOL_RADIUS : x > VOL_W - VOL_RADIUS ? VOL_W - VOL_RADIUS : x;
-            const double cy = y < VOL_RADIUS ? VOL_RADIUS : y > VOL_H - VOL_RADIUS ? VOL_H - VOL_RADIUS : y;
-            in += (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r;
-        }
-    return in;
-}
-
-/* the popup without its fill (alpha << 4 | index): only when the speaker or the name changes; the corners, outline,
- * speaker and name take some 20 ms on the car's processor, too long for every step (user 2026-11-27: laggy) */
+/* Cached popup base without the fill: rebuilt only when muted state, channel type, or style changes. */
 static uint8_t g_vol_base[VOL_W * VOL_H];
 static int g_vol_base_muted = -1, g_vol_base_type = -1, g_vol_base_pill = -1, g_vol_base_wave = -1;
 
@@ -1929,67 +1974,23 @@ static void vol_base(int muted, int type)
         pill_base(muted, type, muted ? 0 : 2);
         return;
     }
-    const int by = VOL_BAR_Y, iy = VOL_BAR_Y + (VOL_BAR_H - VOL_ICON_H) / 2;
-    vol_text(type == 1 ? "Entertainment" : type == 2 ? "Telephone call" : "Volume", VOL_BAR_X, VOL_TEXT_TOP);
-    for (int row = 0; row < VOL_H; ++row)
-        for (int col = 0; col < VOL_W; ++col) {
-            const int cover = vol_cover(col, row, 0), inner = vol_cover(col, row, 1);
-            int index, alpha;
-            {   /* the panel and its 1 px outline over it, as the box's (sub_box): the outline at least as opaque as
-                 * the panel, half way to opaque, a quarter of the way to white (VOL_LIGHT) */
-                const double a = VOL_ALPHA / 15.0, ola = (1 + a) / 2;
-                const double w = cover > 0 && cover > inner ? (double)(cover - inner) / cover : 0;
-                const double oa = ola * w, na = oa + a * (1 - oa);
-                index = na > 0 && oa / na >= 0.5 ? VOL_LIGHT : VOL_DARK;
-                alpha = (int)(na * 15 + 0.5);
-            }
-            const int bx = col - VOL_BAR_X, bry = row - by;
-            if (bx >= 0 && bx < VOL_BAR_W && bry >= 0 && bry < VOL_BAR_H) {   /* the bar */
-                alpha = 15;
-                if (bx == 0 || bx == VOL_BAR_W - 1 || bry == 0 || bry == VOL_BAR_H - 1)
-                    index = VOL_EDGE;
-                else
-                    index = VOL_TRACK;
-            }
-            const int ix = col - VOL_ICON_X, iry = row - iy;
-            if (ix >= -2 && ix < VOL_ICON_W + 2 && iry >= -2 && iry < VOL_ICON_H + 2 && vol_speaker(ix + 0.5, iry + 0.5, muted)) {
-                index = VOL_PALE;
-                alpha = 15;
-            }
-            /* the name: its coverage in the popup's own colours, darkest to lightest (no colour in between) */
-            const unsigned tc = g_vol_text[row * VOL_W + col];
-            if (tc >= 40) {
-                index = tc < 110 ? VOL_LIGHT : tc < 190 ? VOL_EDGE : VOL_PALE;
-                alpha = 15;
-            }
-            alpha = alpha * cover / 16;
-            g_vol_base[row * VOL_W + col] = alpha ? (uint8_t)(alpha << 4 | index) : 0;
-        }
+    const char* label = osd_lang_en()
+                            ? (type == 1 ? "Entertainment" : type == 2 ? "Telephone" : type == 3 ? "Navigation" : "Volume")
+                            : (type == 1 ? "娱乐" : type == 2 ? "电话" : type == 3 ? "导航" : "音量");
+    vol_text(label, VOL_TEXT_X, VOL_TEXT_TOP);
+    vol_oem_build_base(g_vol_base, g_vol_text, muted, VOL_DARK, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_PALE);
     g_vol_base_muted = muted;
     g_vol_base_type = type;
     g_vol_base_pill = 0;
     g_vol_base_wave = -1;
 }
 
-/* the popup for level / max into g_vol_px: the base, then the fill (cream, its top and bottom rows and its end
- * paler; the end fades in, dithered) */
+/* OEM BMW NBT 608x91 champagne-gold volume bar */
 static void vol_draw(int level, int max, int muted, int type)
 {
-    static const unsigned char bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
     if (g_vol_base_pill != 0 || muted != g_vol_base_muted || type != g_vol_base_type)
         vol_base(muted, type);
-    memcpy(g_vol_px, g_vol_base, sizeof(g_vol_px));
-    const int inner = VOL_BAR_W - 4;   /* outline and a 1 px gap on each side */
-    const int fill = max > 0 ? (int)((double)inner * (level < 0 ? 0 : level > max ? max : level) / max + 0.5) : 0;
-    for (int bry = 2; bry < VOL_BAR_H - 2; ++bry) {
-        const int row = VOL_BAR_Y + bry;
-        for (int bx = 2; bx < 2 + fill; ++bx) {
-            const int col = VOL_BAR_X + bx, end = 2 + fill - bx;   /* 1 = the last column */
-            const int glow = end <= VOL_GLOW && bayer[row & 3][col & 3] * VOL_GLOW >= (end - 1) * 16;
-            const int index = bry == 2 || bry == VOL_BAR_H - 3 || end <= 2 || glow ? VOL_PALE : VOL_CREAM;
-            g_vol_px[row * VOL_W + col] = (uint8_t)(15 << 4 | index);
-        }
-    }
+    vol_oem_draw_fill(g_vol_px, g_vol_base, level, max, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
 }
 
 static void vol_clear(void)
@@ -1997,6 +1998,9 @@ static void vol_clear(void)
     if (g_sub.vol_in) {
         sub_put(g_vol.drawn_x, g_vol.drawn_y, g_vol.drawn_w, g_vol.drawn_h, 0);
         g_sub.vol_in = 0;
+        if (g_sub.box_in && g_vol.drawn_x < g_sub.x + g_panel.w && g_vol.drawn_x + g_vol.drawn_w > g_sub.x &&
+            g_vol.drawn_y < g_sub.y + g_panel.h && g_vol.drawn_y + g_vol.drawn_h > g_sub.y)
+            sub_put(g_sub.x, g_sub.y, g_panel.w, g_panel.h, g_sub.box);
     }
     g_vol.fade = 0;
     g_vol.last_alpha = 0;

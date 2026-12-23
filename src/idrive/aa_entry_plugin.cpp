@@ -24,6 +24,7 @@
 // Checked in this car's libraries: PluginApp::triggerEvent(unsigned), updateModel(unsigned, TextID const&),
 // TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
 #include "nbt_image_abi.hpp"
+#include "carplay_status_icon.h"
 #include "pdc_state.hpp"
 #include "vehicle_feed.hpp"
 #include "dr_page.hpp"
@@ -82,6 +83,7 @@ public:
     void post(Runnable*,unsigned);
     void triggerEvent(unsigned);
     void updateModel(unsigned,const TextID&);
+    void updateModel(unsigned,const Image&);   // _ZN3bmw9PluginApp11updateModelEjRKNS_5ImageE (raImageModel)
     void updateModel(unsigned,int);   // _ZN3bmw9PluginApp11updateModelEji (in this car's libAppFramework.A.so)
     void addHandler(unsigned,unsigned,const ActionDelegate&);
     // _ZN3bmw9PluginApp10addHandlerEjRKNS_8DelegateIbRKNS_6ParcelEvvvEE: an raAction's handler (the command map that
@@ -1891,6 +1893,8 @@ static void oeDeferredTick();
 static void oeSyncRowLabel(int kind);
 static void oeProcessLeaveBack(Entry* e);
 static void keysPoll(bool running);
+static void sbTick(bmw::PluginApp* app,bool wantCarPlay);
+static void sbShutdown();
 
 void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
@@ -1898,6 +1902,7 @@ void TargetPoll::run() {
     oeProcessLeaveBack(e);
     bool running=false;
     readStatus(&running);
+    sbTick(app, running && g_phoneKind==2 && Entry::onAaSource());
     keysPoll(running);
     e->holdLines(running);
     if(e->behindOffMs&&now_ms()>=e->behindOffMs)e->behind(false);   // the driver's own way out (Checker), or our page has the focus again
@@ -4252,6 +4257,287 @@ static bmw::IPluginApp* createImpl(bmw::IDispatcher& d,const char* name,const bm
     }
     return reinterpret_cast<bmw::IPluginApp*>(app);
 }
+// --- Top-right iDrive StatusBar CarPlay icon (icon-only, no vtable patching) ------------------------------------------
+// Registers kCarPlayStatusIconPng (40x51 monochrome white RGBA PNG) into <raImageModel id="937"/> via
+// PluginApp::updateModel, locates CHmiStatusBarService::setEntertainmentSource and our CRemoteAppImageModel's dynamic
+// SHmiResourceHandle at runtime via oeMaps + Itanium C++ ABI RTTI + OTF scope check under a SIGSEGV sigsetjmp guard
+// (zero hardcoded addresses), and sets the top-right statusbar source to icon-only (" ", size=1) while CarPlay owns
+// audio, restoring BMW's saved local source ("", size=0) on switch/disconnect/destroy. Kill-switch: statusbar-icon.off.
+static const unsigned kStatusIconModel=937;
+static sigjmp_buf g_sbJump;
+static void sbSegvGuard(int) { siglongjmp(g_sbJump,1); }
+
+static int sbVtableLooksValid(const OeMap* m,int n,unsigned long vt) {
+    if(!oeInRodata(m,n,vt-8)||!oeInRodata(m,n,vt+15))return 0;
+    for(int k=0;k<4;++k){
+        const unsigned long fn=*(unsigned int*)(vt+4u*(unsigned)k);
+        if(!oeInMaps(m,n,fn,1))return 0;
+    }
+    return 1;
+}
+static unsigned long sbFindPrimaryVtable(const OeMap* m,int n,const char* rttiName,unsigned long* outTi) {
+    const unsigned long nm=oeFindStr(m,n,rttiName);
+    if(!nm)return 0;
+    for(int i=0;i<n;++i){
+        if(m[i].w)continue;
+        const unsigned char* s=(const unsigned char*)(unsigned long)m[i].start;
+        const unsigned char* e=(const unsigned char*)(unsigned long)m[i].end;
+        for(const unsigned char* p=s+4;p+4<=e;p+=4){
+            if(*(const unsigned int*)p!=(unsigned int)nm)continue;
+            const unsigned long ti=(unsigned long)p-4;
+            for(int j=0;j<n;++j){
+                if(m[j].w)continue;
+                const unsigned char* s2=(const unsigned char*)(unsigned long)m[j].start;
+                const unsigned char* e2=(const unsigned char*)(unsigned long)m[j].end;
+                for(const unsigned char* q=s2+4;q+4<=e2;q+=4){
+                    if(*(const unsigned int*)q!=(unsigned int)ti)continue;
+                    if(*(const int*)(q-4)!=0)continue;
+                    const unsigned long vt=(unsigned long)q+4;
+                    if(sbVtableLooksValid(m,n,vt)){
+                        if(outTi)*outTi=ti;
+                        return vt;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+static unsigned long sbFindSecondaryVtable(const OeMap* m,int n,unsigned long ti,int* outBaseOff) {
+    unsigned long bestVt=0; int bestOff=0;
+    for(int j=0;j<n;++j){
+        if(m[j].w)continue;
+        const unsigned char* s2=(const unsigned char*)(unsigned long)m[j].start;
+        const unsigned char* e2=(const unsigned char*)(unsigned long)m[j].end;
+        for(const unsigned char* q=s2+4;q+4<=e2;q+=4){
+            if(*(const unsigned int*)q!=(unsigned int)ti)continue;
+            const int offTop=*(const int*)(q-4);
+            if(offTop>=-256&&offTop<=-32){
+                const int off=-offTop;
+                const unsigned long vt=(unsigned long)q+4;
+                if(oeInRodata(m,n,vt)&&oeInMaps(m,n,*(const unsigned int*)vt,1)){
+                    if(!bestVt||off<bestOff){bestVt=vt;bestOff=off;}
+                }
+            }
+        }
+    }
+    if(outBaseOff)*outBaseOff=bestOff;
+    return bestVt;
+}
+static unsigned long sbFindSetEntFn(const OeMap* m,int n,unsigned long sbVt,int* outSlot) {
+    const unsigned long sEnt=oeFindStr(m,n,"CHmiStatusBarService_setEntertainmentSource");
+    if(!sEnt)return 0;
+    unsigned long scopeAddr=0;
+    const unsigned char patStr[5]={0x68,(unsigned char)sEnt,(unsigned char)(sEnt>>8),
+                                   (unsigned char)(sEnt>>16),(unsigned char)(sEnt>>24)};
+    for(int i=0;i<n&&!scopeAddr;++i){
+        if(!m[i].x)continue;
+        const unsigned char* s=(const unsigned char*)(unsigned long)m[i].start;
+        const unsigned char* e=(const unsigned char*)(unsigned long)m[i].end;
+        for(const unsigned char* p=s;p+10<=e;++p){
+            if(memcmp(p,patStr,5)==0&&p[5]==0x68){
+                const unsigned long cand=*(const unsigned int*)(p+6);
+                if(oeInMaps(m,n,cand,0)){scopeAddr=cand;break;}
+            }
+        }
+    }
+    if(!scopeAddr)return 0;
+    const unsigned char patScope[5]={0x68,(unsigned char)scopeAddr,(unsigned char)(scopeAddr>>8),
+                                     (unsigned char)(scopeAddr>>16),(unsigned char)(scopeAddr>>24)};
+    for(int slot=0;slot<48;++slot){
+        if(!oeInRodata(m,n,sbVt+4u*(unsigned)slot+3u))break;
+        const unsigned long fn=*(const unsigned int*)(sbVt+4u*(unsigned)slot);
+        if(!oeInMaps(m,n,fn,1)||!oeInMaps(m,n,fn+0x80,1))break;
+        const unsigned char* code=(const unsigned char*)fn;
+        if(code[0]!=0x55||code[1]!=0x89||code[2]!=0xe5)continue;
+        for(int k=0;k<0x70;++k){
+            if(memcmp(code+k,patScope,5)==0){
+                if(outSlot)*outSlot=slot;
+                return fn;
+            }
+        }
+    }
+    return 0;
+}
+static unsigned long sbFindStatusBarObj(const OeMap* m,int n,unsigned long sbVt,unsigned long sbTi) {
+    for(int i=0;i<n;++i){
+        if(!m[i].w)continue;
+        for(unsigned long long p=m[i].start;p+12<=m[i].end;p+=4){
+            if(*(volatile unsigned int*)p!=(unsigned int)sbVt)continue;
+            const unsigned long v1=*(volatile unsigned int*)(p+4);
+            const unsigned long v2=*(volatile unsigned int*)(p+8);
+            if(!oeInRodata(m,n,v1)||!oeInRodata(m,n,v1-8))continue;
+            if(!oeInRodata(m,n,v2)||!oeInRodata(m,n,v2-8))continue;
+            if(*(const unsigned int*)(v1-4)!=sbTi||*(const int*)(v1-8)!=-4)continue;
+            if(*(const unsigned int*)(v2-4)!=sbTi||*(const int*)(v2-8)!=-8)continue;
+            return (unsigned long)p;
+        }
+    }
+    return 0;
+}
+static uint32_t sbFindDynamicIconHandle(const OeMap* m,int n,unsigned long imgVt,unsigned long subVt,
+                                        int baseOff,unsigned remoteId) {
+    if(!imgVt||!subVt||baseOff<=0)return 0;
+    for(int i=0;i<n;++i){
+        if(!m[i].w)continue;
+        for(unsigned long long p=m[i].start;p+(unsigned long long)baseOff+0x30<=m[i].end;p+=4){
+            if(*(volatile unsigned int*)p!=(unsigned int)imgVt)continue;
+            if(*(volatile unsigned int*)(p+(unsigned long long)baseOff)!=(unsigned int)subVt)continue;
+            if(*(volatile unsigned int*)(p+(unsigned long long)baseOff+4u)!=remoteId)continue;
+            if(*(volatile unsigned char*)(p+(unsigned long long)baseOff+0x2cu)!=1)continue;
+            const uint32_t handle=*(volatile uint32_t*)(p+(unsigned long long)baseOff+0x28u);
+            if(handle!=0&&handle!=0xffffffffu)return handle;
+        }
+    }
+    return 0;
+}
+
+// Dinkumware QNX 6.5 std::basic_string<uint16_t> layout (28 bytes, inline SSO for size <= 7).
+struct SbU16String {
+    uint32_t pad;
+    uint16_t buf[8];
+    uint32_t size;
+    uint32_t cap;
+};
+typedef char SbU16SizeCheck[(sizeof(SbU16String)==28)?1:-1];
+
+static SbU16String sbMakeU16(const char* ascii) {
+    SbU16String s;
+    memset(&s,0,sizeof(s));
+    size_t len=0;
+    while(ascii&&ascii[len]&&len<7){
+        s.buf[len]=(uint16_t)(unsigned char)ascii[len];
+        ++len;
+    }
+    s.buf[len]=0;
+    s.size=(uint32_t)len;
+    s.cap=7;
+    return s;
+}
+
+static bool g_sbIconPushed=false, g_sbReady=false, g_sbGiveUp=false, g_sbApplied=false;
+static int g_sbRetries=0;
+static long long g_sbNextTryMs=0, g_sbReassertAtMs=0;
+static unsigned long g_sbSvc=0, g_sbSetEnt=0;
+static uint32_t g_sbIconHandle=0;
+
+static bool sbDisabled() {
+    char path[128];
+    pkgPath("statusbar-icon.off",path,sizeof(path));
+    return access(path,F_OK)==0;
+}
+static bool sbInvoke(const char* label,uint32_t handle) {
+    if(!g_sbSvc||!g_sbSetEnt)return false;
+    typedef void (*SbSetEntFn)(unsigned long,const SbU16String*,const uint32_t*,int);
+    const SbU16String u16=sbMakeU16(label);
+    bool ok=false;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    sigaction(SIGSEGV,&sa,&old);
+    if(sigsetjmp(g_sbJump,1)==0){
+        ((SbSetEntFn)g_sbSetEnt)(g_sbSvc,&u16,&handle,1);
+        ok=true;
+    } else {
+        g_sbGiveUp=true;
+        g_sbReady=false;
+        plog("statusbar: fault in setEntertainmentSource, disabling",0);
+    }
+    sigaction(SIGSEGV,&old,NULL);
+    return ok;
+}
+static bool sbResolve() {
+    static OeMap maps[1024];
+    static int nmaps=0;
+    pthread_mutex_lock(&g_oeMu);
+    nmaps=oeMaps(maps,1024);
+    pthread_mutex_unlock(&g_oeMu);
+    if(!nmaps)return false;
+    unsigned long sbTi=0, sbVt=0, sbSvc=0, sbFn=0;
+    unsigned long imgTi=0, imgVt=0, imgSubVt=0;
+    int sbSlot=-1, imgBaseOff=0;
+    uint32_t iconHandle=0;
+    struct sigaction sa,old; memset(&sa,0,sizeof(sa)); sa.sa_handler=sbSegvGuard;
+    sigaction(SIGSEGV,&sa,&old);
+    if(sigsetjmp(g_sbJump,1)==0){
+        sbVt=sbFindPrimaryVtable(maps,nmaps,"20CHmiStatusBarService",&sbTi);
+        if(sbVt&&sbTi){
+            sbFn=sbFindSetEntFn(maps,nmaps,sbVt,&sbSlot);
+            sbSvc=sbFindStatusBarObj(maps,nmaps,sbVt,sbTi);
+        }
+        imgVt=sbFindPrimaryVtable(maps,nmaps,"20CRemoteAppImageModel",&imgTi);
+        if(imgVt&&imgTi){
+            imgSubVt=sbFindSecondaryVtable(maps,nmaps,imgTi,&imgBaseOff);
+            iconHandle=sbFindDynamicIconHandle(maps,nmaps,imgVt,imgSubVt,imgBaseOff,kStatusIconModel);
+        }
+    } else {
+        plog("statusbar: fault during discovery",0);
+    }
+    sigaction(SIGSEGV,&old,NULL);
+    char msg[220];
+    snprintf(msg,sizeof(msg),
+             "statusbar: resolve svc=0x%lx fn=0x%lx(slot=%d) icon=0x%08x(off=0x%x)",
+             sbSvc,sbFn,sbSlot,(unsigned)iconHandle,(unsigned)imgBaseOff);
+    plog(msg,0);
+    if(sbSvc&&sbFn&&iconHandle){
+        g_sbSvc=sbSvc;
+        g_sbSetEnt=sbFn;
+        g_sbIconHandle=iconHandle;
+        return true;
+    }
+    return false;
+}
+static void sbTick(bmw::PluginApp* app,bool wantCarPlay) {
+    if(sbDisabled()){
+        if(g_sbApplied){sbInvoke("",0);g_sbApplied=false;g_sbReassertAtMs=0;}
+        return;
+    }
+    const long long now=now_ms();
+    if(!g_sbIconPushed){
+        app->updateModel(kStatusIconModel,bmw::Image(kCarPlayStatusIconPng,sizeof(kCarPlayStatusIconPng)));
+        g_sbIconPushed=true;
+        g_sbNextTryMs=now+1000;
+        plog("statusbar: registered CarPlay icon into raImageModel",(int)kStatusIconModel);
+        return;
+    }
+    if(!g_sbReady&&!g_sbGiveUp&&now>=g_sbNextTryMs){
+        if(sbResolve()){
+            g_sbReady=true;
+        } else if(++g_sbRetries>=10){
+            g_sbGiveUp=true;
+            plog("statusbar: discovery gave up after retries",g_sbRetries);
+        } else {
+            g_sbNextTryMs=now+2000;
+        }
+    }
+    if(!g_sbReady)return;
+    // Pass a single space (" ", size=1) rather than "" so CHmiStatusBarService::setEntertainmentSource(..., isRemote=true)
+    // keeps remote mode active and renders only our CarPlay icon in the top-right statusbar without text (size==0
+    // instructs HmiMain3D to clear remote mode and restore BMW's saved local source).
+    if(wantCarPlay&&!g_sbApplied){
+        if(sbInvoke(" ",g_sbIconHandle)){
+            g_sbApplied=true;
+            g_sbReassertAtMs=now+1500;
+            plog("statusbar: set CarPlay icon",1);
+        }
+    } else if(wantCarPlay&&g_sbApplied&&g_sbReassertAtMs&&now>=g_sbReassertAtMs){
+        g_sbReassertAtMs=0;
+        sbInvoke(" ",g_sbIconHandle);
+    } else if(!wantCarPlay&&g_sbApplied){
+        sbInvoke("",0);
+        g_sbApplied=false;
+        g_sbReassertAtMs=0;
+        plog("statusbar: restored local BMW audio source",0);
+    }
+}
+static void sbShutdown() {
+    if(g_sbApplied){
+        sbInvoke("",0);
+        plog("statusbar: restored local BMW audio source on destroy",0);
+    }
+    g_sbIconPushed=false; g_sbReady=false; g_sbGiveUp=false; g_sbApplied=false;
+    g_sbRetries=0; g_sbNextTryMs=0; g_sbReassertAtMs=0;
+    g_sbSvc=0; g_sbSetEnt=0; g_sbIconHandle=0;
+}
+
 bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& p,const bmw::Bundle& c) {
     return createImpl(d,name,p,c,false);
 }
@@ -4260,6 +4546,7 @@ void destroy(bmw::IPluginApp* p) {
     plog("destroy()",0);
     g_stopping=1;
     entry.stopping=true;
+    sbShutdown();
     pthread_mutex_lock(&g_keysMu);
     keysSwap(false);
     g_keysSlot=-1;
