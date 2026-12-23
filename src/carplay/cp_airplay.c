@@ -2392,6 +2392,8 @@ static void* session_thread(void* arg)
      * back (2026-12-03, as the GPL fork of this code did); the buffers after them are not */
     mbedtls_platform_zeroize(s, offsetof(struct session, raw));
     free(s);
+    cp_step(STEP_WAIT_PHONE, g_opt.wireless ? "Wireless: waiting for a phone over Bluetooth"
+                                            : "CarPlay: waiting for the iPhone on USB");
     say("airplay: session over");
     return 0;
 }

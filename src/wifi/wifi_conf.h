@@ -2,7 +2,7 @@
  * WIFI.md). Lines "key=value", '#' comments, blank lines; keys: ssid (1..32 bytes; empty: "BMW " and
  * the last 5 characters of the VIN, vin7.h), passphrase (8..63 printable ASCII
  * characters; empty: nbt_wifi makes a random one and keeps it in WIFI_PSK_FILE), country (2 letters), channel (auto,
- * 5 GHz non-DFS 36/40/44/48/149/153/157/161/165, or 1..13; auto = 149, 5 GHz).
+ * 5 GHz non-DFS 36/40/44/48/149/153/157/161/165, or 1..13; auto = 36, 5 GHz HT40).
  * SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Valentin Radu
  * (license and the section 7 permission for the head unit's libraries: NOTICE.md, "GPLv3 parts")
@@ -12,7 +12,7 @@
 
 #define WIFI_CONF_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi.conf"
 #define WIFI_PSK_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/wifi.psk"   /* the made passphrase */
-#define WIFI_DEFAULT_CHANNEL 149
+#define WIFI_DEFAULT_CHANNEL 36
 
 struct wifi_conf {
     char ssid[33];   /* "": automatic (wifi_ssid_auto) */

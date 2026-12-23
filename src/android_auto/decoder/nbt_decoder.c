@@ -4443,6 +4443,10 @@ static void boot_picture(void)
         say("boot picture: none (iDrive not ready yet: no hmi.ready from native_service)");
         return;
     }
+    if (camera_coming(now_ms()) || g_bmw_video) {
+        say("boot picture: skipped (reverse or parking assistant active)");
+        return;
+    }
     const unsigned long before = g_stat.total;
     memcpy(g_au, g_boot_picture, sizeof(g_boot_picture));
     decode(g_au, sizeof(g_boot_picture));

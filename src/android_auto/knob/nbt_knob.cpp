@@ -3578,8 +3578,8 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
         pthread_mutex_unlock(&g_backMx);
     }
     const bool release = ev.kind == 1 && !ev.down;
-    if (!release && (access("/fs/ram3/nbt-aa-hidden", F_OK) == 0 || !sessionPictureReady())) {
-        printf("[Knob] %s ignored: CarPlay picture not on screen\n", ev.what);
+    if (access("/fs/ram3/nbt-aa-hidden", F_OK) == 0 || !sessionPictureReady()) {
+        if (!release) printf("[Knob] %s ignored: CarPlay picture not on screen\n", ev.what);
         return;
     }
     if (ev.kind == 2) n = snprintf(line, sizeof(line), "R %u %d\n", (unsigned)ev.keycode, ev.delta);

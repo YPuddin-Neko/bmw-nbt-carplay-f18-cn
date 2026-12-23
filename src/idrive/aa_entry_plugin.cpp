@@ -1379,22 +1379,37 @@ public:
         static const struct { const char* en; const char* zh; } kMap[]={
             {"CarPlay: starting","CarPlay：正在启动"},
             {"CarPlay: checking the authentication chip","CarPlay：正在检测认证芯片"},
-            {"CarPlay: waiting for the iPhone on USB","CarPlay：等待 USB 连接 iPhone"},
+            {"CarPlay: preparing for the first use","CarPlay：正在初始化首次连接"},
+            {"CarPlay: waiting for the iPhone on USB","CarPlay：等待通过 USB 连接 iPhone"},
+            {"CarPlay: switching the iPhone to CarPlay mode","CarPlay：正在切换至 CarPlay 模式"},
             {"CarPlay: connecting to the iPhone","CarPlay：正在连接 iPhone"},
+            {"Tap Trust on the iPhone","请在 iPhone 上点击“信任”"},
             {"CarPlay: the iPhone is checking the car","CarPlay：iPhone 正在验证车辆"},
             {"CarPlay: iAP2 link","CarPlay：正在建立 iAP2 连接"},
             {"CarPlay: identification and authentication","CarPlay：正在进行身份认证"},
             {"CarPlay: waiting for the iPhone to connect","CarPlay：等待 iPhone 建立连接"},
+            {"CarPlay: iPhone connected","CarPlay：iPhone 已连接"},
+            {"CarPlay: AirPlay pairing","CarPlay：正在进行 AirPlay 配对"},
+            {"CarPlay: securing the connection","CarPlay：正在建立加密连接"},
+            {"CarPlay: setting up the screen","CarPlay：正在初始化投屏画面"},
             {"CarPlay: waiting for the picture","CarPlay：等待画面输出"},
+            {"Wireless: starting the picture decoder","无线：正在启动视频解码器"},
+            {"Wireless: starting CarPlay","无线：正在启动 CarPlay 服务"},
             {"Wireless: waiting for the Wi-Fi stick","无线：等待 USB 网卡就绪"},
             {"Wireless: starting Wi-Fi","无线：正在启动 Wi-Fi 热点"},
-            {"Wireless: waiting for the iPhone","无线：等待 iPhone 连接"},
+            {"Wireless: waiting for a phone over Bluetooth","无线：等待蓝牙连接 iPhone"},
+            {"Wireless: waiting for the iPhone over Bluetooth","无线：等待蓝牙连接 iPhone"},
+            {"Wireless: waiting for the iPhone","无线：等待蓝牙连接 iPhone"},
+            {"Wireless: iPhone on Bluetooth","无线：iPhone 已通过蓝牙接入"},
             {"Wireless: iPhone joining the Wi-Fi","无线：iPhone 正在加入 Wi-Fi"},
-            {"Wireless: waiting for AirPlay","无线：正在建立无线投屏"},
+            {"Wireless: waiting for AirPlay","无线：等待建立无线投屏"},
             {"Wireless: connecting to the bridge board","无线：正在连接桥接设备"},
+            {"Wireless: waiting for the bridge board","无线：等待桥接设备就绪"},
         };
         for(unsigned i=0;i<sizeof(kMap)/sizeof(kMap[0]);++i)
             if(!strcmp(raw,kMap[i].en))return kMap[i].zh;
+        if(!strncmp(raw,"Wireless: Wi-Fi ",16))return "无线：Wi-Fi 热点已就绪";
+        if(!strncmp(raw,"Wireless: bridge board ready",28))return "无线：桥接设备已就绪";
         return raw;
     }
     // page 13's session stage (kStepFile) on two UTF-8-safe lines in place of the status line

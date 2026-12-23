@@ -13,7 +13,7 @@
 void wifi_conf_defaults(struct wifi_conf* c)
 {
     memset(c, 0, sizeof(*c));
-    snprintf(c->country, sizeof(c->country), "CN");
+    snprintf(c->country, sizeof(c->country), "DE");
     c->channel = WIFI_DEFAULT_CHANNEL;
 }
 

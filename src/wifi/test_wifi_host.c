@@ -179,8 +179,8 @@ static void test_conf(void)
     struct wifi_conf c;
     char err[160];
     wifi_conf_defaults(&c);
-    check("defaults: automatic name, country CN, channel 149", !c.ssid[0] && !strcmp(c.country, "CN") &&
-          c.channel == 149 && !c.passphrase[0]);
+    check("defaults: automatic name, country DE, channel 36", !c.ssid[0] && !strcmp(c.country, "DE") &&
+          c.channel == 36 && !c.passphrase[0]);
     {
         char v[8] = "";
         check("the VIN out of a CDS value", vin7_from("{\"VIN\":\"WBA3A5C50CF256985\"}", v) && !strcmp(v, "F256985"));
@@ -201,7 +201,7 @@ static void test_conf(void)
     check("a full file", !wifi_conf_parse("# comment\n\nssid = My Car \npassphrase=abcdefgh1\ncountry=GB\n"
                                           "channel=auto\n", &c, err, sizeof(err)) &&
                          !strcmp(c.ssid, "My Car") && !strcmp(c.passphrase, "abcdefgh1") &&
-                         !strcmp(c.country, "GB") && c.channel == 149);
+                         !strcmp(c.country, "GB") && c.channel == 36);
     check("channel 6", !wifi_conf_parse("channel=6", &c, err, sizeof(err)) && c.channel == 6);
     check("channel 36", !wifi_conf_parse("channel=36", &c, err, sizeof(err)) && c.channel == 36);
     check("channel 149", !wifi_conf_parse("channel=149", &c, err, sizeof(err)) && c.channel == 149);
