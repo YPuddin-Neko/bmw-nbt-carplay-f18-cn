@@ -1244,10 +1244,10 @@ static unsigned g_bg_r = 0, g_bg_g = 0, g_bg_b = 0, g_bg_a = 0xB4;
 
 /* The subpicture's palette (16 entries, one for everything in it): 0 = the stability notice's text colour (red while a
  * version is checked, green once it passed: SubPicturePalette again when it changes; transparent pixels are byte 0,
- * alpha 0, so their colour does not matter), 1..9 = the trip box, from its background to its text colour (sub_box),
- * 10..15 = the volume popup's own colours (vol_draw; VOL_DARK also the notice's background). */
-enum { SUB_BOX_FIRST = 1, SUB_BOX_STEPS = 9 };
-enum { VOL_DARK = 10, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
+ * alpha 0, so their colour does not matter), 1..7 = the trip box, from its background to its text colour (sub_box),
+ * 8..15 = the volume popup's own colours (vol_draw; VOL_DARK also the notice's background). */
+enum { SUB_BOX_FIRST = 1, SUB_BOX_STEPS = 7 };
+enum { VOL_FIRST = 8, VOL_GOLD_DARK = 8, VOL_GOLD_MID, VOL_DARK, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
 /* the stability notice's state and picture (shared with the emulator's scripts/emulator/notice_emu.c): its text in
  * entry 0 (NOTICE_TEXT), its panel and outline in the volume popup's entries */
 #define NOTICE_BG VOL_DARK
@@ -1257,7 +1257,9 @@ enum { VOL_DARK = 10, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
 static int g_notice_colour;   /* the colour entry 0 holds now (g_notice_rgb) */
 #include "nbt_vol_oem.h"
 /* Opt-in compact top pill palette (decoder.volpill): neutral obsidian/white, immune to R/B swap. */
-static const unsigned char g_vol_pill_rgb[6][3] = {
+static const unsigned char g_vol_pill_rgb[VOL_COLORS][3] = {
+    {120, 126, 134},  /* VOL_GOLD_DARK: unused by pill */
+    {185, 192, 200},  /* VOL_GOLD_MID:  unused by pill */
     {16, 18, 22},     /* VOL_DARK: obsidian glass pill (also notice bg) */
     {96, 102, 112},   /* VOL_LIGHT: crisp 1 px pill outline + muted text */
     {170, 178, 188},  /* VOL_EDGE: mid-tone anti-alias */
@@ -1506,8 +1508,8 @@ static void sub_palette_make(uint8_t palette[48])
     const unsigned char (*const vrgb)[3] = g_vol.pill ? g_vol_pill_rgb : g_vol_rgb;
     /* Swap R and B on input to compensate for OnSubPicturePalette [R,G,B,A] vs PutBitsIndexed [B,G,R,A], so OEM
      * champagne gold (VOL_CREAM) renders warm gold instead of pale blue. */
-    for (int k = 0; k < 6; ++k)
-        sub_ycrcb(vrgb[k][2], vrgb[k][1], vrgb[k][0], palette + 3 * (VOL_DARK + k));
+    for (int k = 0; k < VOL_COLORS; ++k)
+        sub_ycrcb(vrgb[k][2], vrgb[k][1], vrgb[k][0], palette + 3 * (VOL_FIRST + k));
     if (g_notice_colour) {   /* OnSubPicturePalette writes [R, G, B, 0xff] from (Y, Cr, Cb) without clamping, while
                               * NVVAOutputSurfacePutBitsIndexed reads little-endian 0xAARRGGBB ([B, G, R, A]). Swap
                               * R and B on input so the output stays in 0-255 (swapping Cr/Cb after sub_ycrcb wrapped
@@ -1990,7 +1992,7 @@ static void vol_draw(int level, int max, int muted, int type)
 {
     if (g_vol_base_pill != 0 || muted != g_vol_base_muted || type != g_vol_base_type)
         vol_base(muted, type);
-    vol_oem_draw_fill(g_vol_px, g_vol_base, level, max, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+    vol_oem_draw_fill(g_vol_px, g_vol_base, level, max, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
 }
 
 static void vol_clear(void)

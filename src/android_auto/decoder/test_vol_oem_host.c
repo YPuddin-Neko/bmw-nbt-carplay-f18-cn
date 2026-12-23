@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { VOL_DARK = 10, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
+enum { VOL_FIRST = 8, VOL_GOLD_DARK = 8, VOL_GOLD_MID, VOL_DARK, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_CREAM, VOL_PALE };
 #include "nbt_panel_font.h"
 #include "nbt_panel_font_cjk.h"
 #include "nbt_vol_oem.h"
@@ -127,17 +127,19 @@ int main(int argc, char** argv)
     /* 1. Verify hardware palette round-trip stays within +/- 1 per channel with R/B swap */
     uint8_t hw_disp[16][3];
     memset(hw_disp, 0, sizeof(hw_disp));
-    for (int k = 0; k < 6; ++k) {
+    for (int k = 0; k < VOL_COLORS; ++k) {
         uint8_t ycrcb[3];
         sub_ycrcb(g_vol_rgb[k][2], g_vol_rgb[k][1], g_vol_rgb[k][0], ycrcb);
-        hw_palette_to_disp_rgb(ycrcb, hw_disp[VOL_DARK + k]);
+        hw_palette_to_disp_rgb(ycrcb, hw_disp[VOL_FIRST + k]);
         for (int ch = 0; ch < 3; ++ch) {
-            const int diff = abs((int)hw_disp[VOL_DARK + k][ch] - (int)g_vol_rgb[k][ch]);
+            const int diff = abs((int)hw_disp[VOL_FIRST + k][ch] - (int)g_vol_rgb[k][ch]);
             expect(diff <= 2, "palette channel error <= 2");
         }
     }
-    /* Champagne gold must be warmer in R than B (no pale-blue swap!) */
+    /* Champagne gold stops must be warm gold (R > B) and monotonically brightening */
     expect(hw_disp[VOL_CREAM][0] > hw_disp[VOL_CREAM][2] + 60, "VOL_CREAM renders warm gold, not blue");
+    expect(hw_disp[VOL_GOLD_DARK][0] < hw_disp[VOL_GOLD_MID][0] && hw_disp[VOL_GOLD_MID][0] < hw_disp[VOL_CREAM][0],
+           "gold 3D gradient stops brighten monotonically");
 
     /* 2. Render active + muted + edge cases */
     static uint8_t text_cov[VOL_W * VOL_H];
@@ -155,16 +157,26 @@ int main(int argc, char** argv)
                 ++spk_diff;
     expect(spk_diff > 40, "muted speaker differs clearly from unmuted speaker");
 
+    /* Panel body must be uniform smooth satin glass with zero Bayer checkerboard dithering */
+    int dither_flips = 0;
+    for (int y = 40; y < 80; ++y)
+        for (int x = 220; x < 560; ++x)
+            if (base_unmuted[y * VOL_W + x] != base_unmuted[y * VOL_W + x - 1])
+                ++dither_flips;
+    expect(dither_flips == 0, "panel body has zero checkerboard dithering");
+
     /* Edge cases: level 0, max 0, level > max */
-    vol_oem_draw_fill(px, base_unmuted, 0, 100, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+    vol_oem_draw_fill(px, base_unmuted, 0, 100, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
     expect(memcmp(px, base_unmuted, sizeof(px)) == 0, "level 0 leaves track empty");
-    vol_oem_draw_fill(px, base_unmuted, 50, 0, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+    vol_oem_draw_fill(px, base_unmuted, 50, 0, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
     expect(memcmp(px, base_unmuted, sizeof(px)) == 0, "max 0 is safely ignored");
-    vol_oem_draw_fill(px, base_unmuted, 150, 100, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+    vol_oem_draw_fill(px, base_unmuted, 150, 100, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
     expect((px[(VOL_BAR_Y + 10) * VOL_W + (VOL_BAR_X + VOL_BAR_W - 3)] & 15) == VOL_PALE, "level > max clamps to full bar with glow tip");
 
-    /* Mid-level 62%: verify gold body, bottom laser line, glow tip, and empty right track */
-    vol_oem_draw_fill(px, base_unmuted, 62, 100, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+    /* Mid-level 62%: verify 4-stop vertical gold gradient, bottom laser line, glow tip, and empty right track */
+    vol_oem_draw_fill(px, base_unmuted, 62, 100, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
+    expect((px[(VOL_BAR_Y + 3) * VOL_W + (VOL_BAR_X + 60)] & 15) == VOL_GOLD_DARK, "top bar bevel is VOL_GOLD_DARK");
+    expect((px[(VOL_BAR_Y + 5) * VOL_W + (VOL_BAR_X + 60)] & 15) == VOL_GOLD_MID, "mid bar transition is VOL_GOLD_MID");
     expect((px[(VOL_BAR_Y + 10) * VOL_W + (VOL_BAR_X + 60)] & 15) == VOL_CREAM, "mid bar body is champagne gold");
     expect((px[(VOL_BAR_Y + 15) * VOL_W + (VOL_BAR_X + 60)] & 15) == VOL_PALE, "bottom laser highlight line is VOL_PALE");
     expect((px[(VOL_BAR_Y + 10) * VOL_W + (VOL_BAR_X + 420)] & 15) == VOL_TRACK, "unfilled right track remains black");
@@ -187,7 +199,7 @@ int main(int argc, char** argv)
         for (int k = 0; k < 3; ++k) {
             draw_label(text_cov, labels[k], VOL_TEXT_X, VOL_TEXT_TOP);
             vol_oem_build_base(base_unmuted, text_cov, muteds[k], VOL_DARK, VOL_LIGHT, VOL_EDGE, VOL_TRACK, VOL_PALE);
-            vol_oem_draw_fill(px, base_unmuted, levels[k], 100, VOL_DARK, VOL_EDGE, VOL_CREAM, VOL_PALE);
+            vol_oem_draw_fill(px, base_unmuted, levels[k], 100, VOL_GOLD_DARK, VOL_GOLD_MID, VOL_CREAM, VOL_PALE);
             const int oy = pad + k * (VOL_H + pad);
             for (int y = 0; y < VOL_H; ++y)
                 for (int x = 0; x < VOL_W; ++x) {
