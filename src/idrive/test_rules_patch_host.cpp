@@ -119,11 +119,12 @@ int main(int argc,char** argv) {
             const unsigned char *pa=ta.data,*pb=tb.data;
             while(ok&&pb<tb.data+tb.len){
                 ok=next(pb,tb.data+tb.len,rb);
-                if(listRule(rb.data,rb.len,kBoxedHint,&ok)||listRule(rb.data,rb.len,kTickHint,&ok)||listRule(rb.data,rb.len,kChoiceHint,&ok)){++added;continue;}
+                if(listRule(rb.data,rb.len,kBoxedHint,&ok)||listRule(rb.data,rb.len,kTickHint,&ok)||
+                   listRule(rb.data,rb.len,kChoiceHint,&ok)||imageRule(rb.data,rb.len,kBannerHint,&ok)){++added;continue;}
                 ok=ok&&pa<ta.data+ta.len&&next(pa,ta.data+ta.len,ra);
                 if(ok&&(ra.rawLen!=rb.rawLen||memcmp(ra.raw,rb.raw,ra.rawLen))){++changed;pageOnly=pageOnly&&ruleFor("terminalUI",rb.data,rb.len,"",&ok);}
             }
-            check("the car's file: three rules more, only our page's changed",ok&&pa==ta.data+ta.len&&added==3&&changed==1&&pageOnly);
+            check("the car's file: four rules more (3 lists + Banner), only our page's changed",ok&&pa==ta.data+ta.len&&added==4&&changed==1&&pageOnly);
         }else check("the car's file: one message",false);
         check("the car's file: patched again is already there",run(out,again)==kAlready);
         if(argc>2){

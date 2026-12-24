@@ -170,6 +170,13 @@ int main(void)
     wheel_flush(0);
     check("iPhone behind for WHEEL_HOLD_MS: sent anyway", g_count == 2 && knob_is(0, 0, 0, 0, 2) && knob_is(1, 0, 0, 0, 0));
     g_backlog = 0;
+    /* Back-to-back press/release (push-long-home) holds select for at least PRESS_MIN_MS before releasing */
+    g_count = 0;
+    line("K 23 1");
+    line("K 23 0");
+    check("short-press burst holds select >= 45 ms before release",
+          g_count == 2 && knob_is(0, 1, 0, 0, 0) && knob_is(1, 0, 0, 0, 0) &&
+              g_sent[1].at - g_sent[0].at >= 45 && g_sent[1].at - g_sent[0].at <= 200);
     printf(g_bad ? "FAILED: %d\n" : "all as intended\n", g_bad);
     return g_bad != 0;
 }

@@ -242,6 +242,7 @@ void input_media_key(unsigned code);  /* cp_input.c: the media HID now (1 play, 
 void audio_media_pause(void);        /* a pause key: queued media dropped, arriving media ignored until playing again */
 void audio_media_resume(void);       /* a play key: media taken again at once */
 void audio_main_audio_active(void);  /* cp_airplay.c: modesChanged gave MainAudio to the iPhone */
+void audio_nav_duck(int ducked);     /* cp_airplay.c: duckAudio / unduckAudio hint for 0x058 prompt release */
 void audio_media_skip(void);         /* next / previous while playing: queued media dropped, arriving media ignored
                                         for the iPhone's audio lead (1 s, or /fs/ram3/nbt-cp-skip-ms) */
 void audio_track_changed(void);      /* cp_iap2.c: NowPlaying reports another track */

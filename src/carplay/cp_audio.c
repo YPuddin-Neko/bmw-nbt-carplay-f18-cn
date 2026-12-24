@@ -124,6 +124,8 @@ enum { Q_MEDIA, Q_PROMPT, Q_NAV, Q_N };
 static struct queue g_q[Q_N];
 static pthread_mutex_t g_m = PTHREAD_MUTEX_INITIALIZER;
 static int g_media_cut;
+static int g_nav_ducked;
+static long long g_nav_sound_ms, g_nav_unduck_ms;
 static double g_m_fade, g_m_last_l, g_m_last_r, g_m_tail_l, g_m_tail_r;
 
 static void q_init(struct queue* q, const char* name, unsigned cap, unsigned reserve)
@@ -634,6 +636,7 @@ static void process_audio_packet(struct stream* s, short* dec, unsigned char* pc
         if (!frames)
             s->hist_have = s->blend = 0;
     }
+    int nav_loud = 0;
     for (i = 0; i < frames; ++i) {
         const short* f = s->dec ? dec + i * s->channels : (const short*)(pcm + i * 2 * s->channels);
         int l = f[0], r = s->channels > 1 ? f[1] : f[0];
@@ -646,13 +649,20 @@ static void process_audio_packet(struct stream* s, short* dec, unsigned char* pc
             s->hist[2 * i] = (short)l;
             s->hist[2 * i + 1] = (short)r;
         }
+        if (s->queue == Q_NAV && (l > 16 || l < -16 || r > 16 || r < -16))
+            nav_loud = 1;
         resample(s, &g_q[s->queue], l, r);
     }
     if (frames)
         s->hist_have = g_opt.wireless && frames == CONCEAL_N;
     if (s->queue == Q_MEDIA)
         q_trim(&g_q[Q_MEDIA]);
-    g_q[s->queue].last_in = ms_now();
+    {
+        const long long t = ms_now();
+        g_q[s->queue].last_in = t;
+        if (nav_loud)
+            g_nav_sound_ms = t;
+    }
     pthread_mutex_unlock(&g_m);
 }
 
@@ -1688,11 +1698,11 @@ static int nav_open_mono(struct out* o)
     return -1;
 }
 
-static void nav_write_want(const char* what, unsigned long n)
+static void nav_write_want(const char* what, unsigned long n, unsigned long hb)
 {
-    char buf[48], tmp[64];
+    char buf[64], tmp[64];
     int fd;
-    const int k = snprintf(buf, sizeof(buf), "%s %lu\n", what, n);
+    const int k = snprintf(buf, sizeof(buf), "%s %lu %lu\n", what, n, hb);
     snprintf(tmp, sizeof(tmp), "%s.tmp", NAV_WANT_FILE);
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
@@ -1700,6 +1710,18 @@ static void nav_write_want(const char* what, unsigned long n)
     if (k > 0 && write(fd, buf, (size_t)k) == k)
         rename(tmp, NAV_WANT_FILE);
     close(fd);
+}
+
+void audio_nav_duck(int ducked)
+{
+    const long long now = ms_now();
+    pthread_mutex_lock(&g_m);
+    g_nav_ducked = ducked ? 1 : 0;
+    if (ducked)
+        g_nav_unduck_ms = 0;
+    else
+        g_nav_unduck_ms = now;
+    pthread_mutex_unlock(&g_m);
 }
 
 /* 1 = "nav ok <n>", -1 = "nav failed <n>", 0 = waiting/other */
@@ -1722,15 +1744,15 @@ static int nav_read_have(unsigned long want_n)
 
 static void* nav_thread(void* arg)
 {
-    unsigned long want_n = 0;
+    unsigned long want_n = 0, hb = 0;
     int active = 0, ready = 0, fails = 0, session_off = 0, write_fails = 0;
-    long long req_at = 0, last_ref = 0, last_nav = 0, backoff_until = 0, next_cfg = 0;
+    long long req_at = 0, last_ref = 0, last_nav = 0, last_hv = 0, backoff_until = 0, next_cfg = 0;
     int disabled = 0;
     (void)arg;
     raise_priority();
     while (!g_audio_stop) {
         const long long now = ms_now();
-        int pending;
+        int pending, audible, unducked_quiet;
         if (now >= next_cfg) {
             next_cfg = now + 1000;
             disabled = session_off || access(NAV_MIX_FILE, F_OK) == 0 || access(PROMPT_MUTE_FILE, F_OK) == 0;
@@ -1739,10 +1761,13 @@ static void* nav_thread(void* arg)
         pending = g_q[Q_NAV].count || now - g_q[Q_NAV].last_in < 300;
         if (pending)
             last_nav = now;
+        audible = g_nav_ducked || (g_nav_sound_ms > 0 && now - g_nav_sound_ms < 600);
+        unducked_quiet = !g_nav_ducked && g_nav_unduck_ms > 0 && now - g_nav_unduck_ms >= 1500 &&
+                         (g_nav_sound_ms == 0 || now - g_nav_sound_ms >= 1500);
         pthread_mutex_unlock(&g_m);
 
         if (!active) {
-            if (!disabled && !g_calls && now >= backoff_until && pending) {
+            if (!disabled && !g_calls && now >= backoff_until && pending && audible && !unducked_quiet) {
                 memset(&g_nav_rs, 0, sizeof(g_nav_rs));
                 lim_reset(&g_nav_lim, 1.0);
                 if (nav_open_mono(&g_nav) == 0) {
@@ -1751,11 +1776,12 @@ static void* nav_thread(void* arg)
                     g_nav_ready = 0;
                     pthread_mutex_unlock(&g_m);
                     ++want_n;
-                    nav_write_want("nav", want_n);
+                    ++hb;
+                    nav_write_want("nav", want_n, hb);
                     active = 1;
                     ready = 0;
                     write_fails = 0;
-                    req_at = last_ref = now;
+                    req_at = last_ref = last_hv = now;
                     say("audio: nav prompt started: requesting 0x058 focus (eSRC_NAV_AUTO)");
                 } else {
                     ++fails;
@@ -1771,9 +1797,10 @@ static void* nav_thread(void* arg)
             continue;
         }
 
-        /* Active: keep want file fresh every 500 ms so nbt_knob never times it out */
+        /* Active: keep want file fresh with monotonic heartbeat every 500 ms so nbt_knob never times it out */
         if (now - last_ref >= 500) {
-            nav_write_want("nav", want_n);
+            ++hb;
+            nav_write_want("nav", want_n, hb);
             last_ref = now;
         }
         if (!ready) {
@@ -1781,6 +1808,7 @@ static void* nav_thread(void* arg)
             if (hv == 1) {
                 ready = 1;
                 fails = 0;
+                last_hv = now;
                 pthread_mutex_lock(&g_m);
                 g_nav_ready = 1;
                 pthread_mutex_unlock(&g_m);
@@ -1789,7 +1817,8 @@ static void* nav_thread(void* arg)
                 say("audio: nav channel 0x058 %s after %lld ms: falling back to mix",
                     hv < 0 ? "refused" : g_calls ? "preempted by call" : "timed out", now - req_at);
                 ++want_n;
-                nav_write_want("none", want_n);
+                ++hb;
+                nav_write_want("none", want_n, hb);
                 out_close(&g_nav);
                 pthread_mutex_lock(&g_m);
                 g_nav_route = 0;
@@ -1811,17 +1840,38 @@ static void* nav_thread(void* arg)
             continue;
         }
 
-        /* Ready & pumping mono nav audio; end once queue drained + NAV_HOLD_MS quiet or call starts */
-        if ((!pending && now - last_nav >= NAV_HOLD_MS) || g_calls || disabled) {
+        /* Verify nbt_knob still holds 0x058; if lost/preempted, release immediately and fall back to mix */
+        if (now - last_hv >= 200) {
+            last_hv = now;
+            if (nav_read_have(want_n) != 1) {
+                say("audio: nav channel 0x058 lost while active: falling back to mix");
+                ++want_n;
+                ++hb;
+                nav_write_want("none", want_n, hb);
+                pthread_mutex_lock(&g_m);
+                g_nav_ready = 0;
+                g_nav_route = 0;
+                pthread_mutex_unlock(&g_m);
+                out_close(&g_nav);
+                active = ready = 0;
+                backoff_until = now + 2000;
+                sleep_ms(20);
+                continue;
+            }
+        }
+
+        /* Ready & pumping mono nav audio; end once drained + NAV_HOLD_MS quiet, unducked silence, or call starts */
+        if ((!pending && now - last_nav >= NAV_HOLD_MS) || unducked_quiet || g_calls || disabled) {
             ++want_n;
-            nav_write_want("none", want_n);
+            ++hb;
+            nav_write_want("none", want_n, hb);
             pthread_mutex_lock(&g_m);
             g_nav_ready = 0;
             g_nav_route = 0;
             pthread_mutex_unlock(&g_m);
             out_close(&g_nav);
             active = ready = 0;
-            say("audio: nav prompt over, 0x058 released");
+            say("audio: nav prompt over, 0x058 released%s", unducked_quiet ? " (unducked silence)" : "");
             sleep_ms(20);
             continue;
         }
@@ -1833,7 +1883,8 @@ static void* nav_thread(void* arg)
                 if (++write_fails >= 25) {
                     say("audio: nav output /input_mono_0 stalled: falling back to mix");
                     ++want_n;
-                    nav_write_want("none", want_n);
+                    ++hb;
+                    nav_write_want("none", want_n, hb);
                     pthread_mutex_lock(&g_m);
                     g_nav_ready = 0;
                     g_nav_route = 0;
@@ -1849,7 +1900,8 @@ static void* nav_thread(void* arg)
     }
     if (active) {
         ++want_n;
-        nav_write_want("none", want_n);
+        ++hb;
+        nav_write_want("none", want_n, hb);
     }
     pthread_mutex_lock(&g_m);
     g_nav_route = g_nav_ready = 0;
@@ -2043,6 +2095,8 @@ int audio_start(void)
     q_init(&g_q[Q_PROMPT], "prompts", RATE * 3, RATE / 20);
     q_init(&g_q[Q_NAV], "nav", RATE * 4, RATE / 20);
     g_nav_route = g_nav_ready = 0;
+    g_nav_ducked = 0;
+    g_nav_sound_ms = g_nav_unduck_ms = 0;
     callshm_open();
     if (a2i_load(&g_a2i)) {
         say("audio: no liba2i_client.so: the streams are taken but not played");

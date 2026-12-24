@@ -548,23 +548,7 @@ static void format(struct bp* list, int type, const char* audio_type, unsigned l
  * one drawn here. Not car-tested. */
 #define OEM_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT/"
 #define COLOR_SCHEME_FILE OEM_DIR "color-scheme"
-#define NIGHT_AUTO_FILE OEM_DIR "carplay.night-auto"
 #define HEADLIGHTS_FILE "/fs/ram3/nbt-aa-headlights"
-
-/* Only declare explicit UI/map appearance control and send setNightMode when the user explicitly chose Day/Night in
- * color-scheme, or opted into headlight-driven switching via carplay.night-auto. In default Automatic mode, leave
- * appearance to iOS CarPlay so headlights-off does not force a bright white Liquid Glass dock in dark mode. */
-static int appearance_controlled(void)
-{
-    char b[32];
-    const int n = file_read(COLOR_SCHEME_FILE, b, sizeof(b) - 1);
-    if (n > 0) {
-        b[n] = 0;
-        if (!strncmp(b, "night", 5) || !strncmp(b, "day", 3))
-            return 1;
-    }
-    return access(NIGHT_AUTO_FILE, F_OK) == 0;
-}
 
 /* Wired media formats (2026-12-13). The main output on input_multich_0 (f3) plays 16-bit 44.1 kHz, and with both rates
  * offered the iPhone sent music at 44.1 kHz mostly, but at times at 48 kHz (a user's log, 2026-12-12: media switched
@@ -849,7 +833,7 @@ static struct bp* info_plist(const struct session* s)
             n = file_read("/var/opt/hmi/data/rw/NbtAndroidAutoRT/bt-own-addr", own, sizeof(own) - 1);
         if (n >= 17) {
             own[17] = 0;
-            if (strcmp(own, BT_ID)) {
+            if (strcasecmp(own, BT_ID)) {
                 bp_add(list, bp_str(own));
                 say("airplay: /info bluetoothIDs: %s and the car's own %s (Maintain Bluetooth off)", BT_ID, own);
             }
@@ -913,12 +897,11 @@ static struct bp* info_plist(const struct session* s)
      * Apple's AirPlay constants, xcertplay only uses 1) */
     bp_set(disp, "features", bp_int(0x02));
     bp_set(disp, "primaryInputDevice", bp_int(3));
-    if (appearance_controlled()) {
-        bp_set(disp, "uiAppearanceMode", bp_int(0));
-        bp_set(disp, "uiAppearanceSetting", bp_int(0));
-        bp_set(disp, "mapAppearanceMode", bp_int(0));
-        bp_set(disp, "mapAppearanceSetting", bp_int(0));
-    }
+    /* Declare automatic UI and map appearance so CarPlay syncs both dock and map with setNightMode. */
+    bp_set(disp, "uiAppearanceMode", bp_int(0));
+    bp_set(disp, "uiAppearanceSetting", bp_int(0));
+    bp_set(disp, "mapAppearanceMode", bp_int(0));
+    bp_set(disp, "mapAppearanceSetting", bp_int(0));
     list = bp_set(disp, "viewAreas", bp_array());
     area = bp_add(list, bp_dict());
     {
@@ -1444,11 +1427,11 @@ void airplay_request_ui(const char* url)
     say("airplay: %s %s", show ? "showUI" : "requestUI", url && *url ? url : "(CarPlay's home)");
 }
 
-/* Night mode: color-scheme "day" / "night" explicitly drives setNightMode; default Automatic leaves appearance to iOS
- * CarPlay unless carplay.night-auto is present to follow CDS controls.headlights (/fs/ram3/nbt-aa-headlights). */
+/* Night mode: color-scheme "day" / "night" overrides it; default Automatic follows CDS controls.headlights
+ * (/fs/ram3/nbt-aa-headlights: 0 = day, non-zero = night) so both the dock and map match the vehicle lights. */
 static int g_night_told = -1;   /* what the iPhone was told on this event connection; -1 nothing yet */
 
-/* 1 night, 0 day, -1 untouched (iPhone keeps its own appearance) */
+/* 1 night, 0 day, -1 unknown (Automatic without a headlights reading yet) */
 static int night_wanted(const char** why)
 {
     char b[96];
@@ -1459,8 +1442,6 @@ static int night_wanted(const char** why)
         if (!strncmp(b, "night", 5)) { *why = "Color scheme: Night"; return 1; }
         if (!strncmp(b, "day", 3)) { *why = "Color scheme: Day"; return 0; }
     }
-    if (access(NIGHT_AUTO_FILE, F_OK) != 0)
-        return -1;
     n = file_read(HEADLIGHTS_FILE, b, sizeof(b) - 1);
     if (n <= 0)
         return -1;
@@ -2196,6 +2177,10 @@ static void handle_command(struct session* s, const struct bp* body)
                     command_link_start("the iPhone offered no iAPChannel");
             }
         }
+    } else if (!strcmp(type, "duckAudio")) {
+        audio_nav_duck(1);
+    } else if (!strcmp(type, "unduckAudio")) {
+        audio_nav_duck(0);
     } else if (!strcmp(type, "requestUI")) {   /* the car's icon pressed (oem_icon): the car's action, nbt_knob */
         const char* url = params ? bp_text(params, "url") : 0;
         flag_set("/fs/ram3/nbt-aa-oem", "carplay\n");

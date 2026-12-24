@@ -1938,6 +1938,8 @@ const char* const kNavWant = "/fs/ram3/nbt-cp-nav-want";
 const char* const kNavHave = "/fs/ram3/nbt-cp-nav-have";
 bool g_amRegExplicit = false;           // true when NBT_AM_REG env var explicitly pinned the mode
 bool g_amRegLocked = false;             // true once any AudioManagement focus receives StartAudio
+bool g_amNotifRegistered = false;       // true once 0x80000000..7 info notifications are registered on current attach
+int g_amNotifRegMode = -1;              // g_amReg used when g_amNotifRegistered was set
 volatile bool g_navInTable = false;     // MOST thread: 0x058 (eSRC_NAV_AUTO) active in 100E C03 table
 long long g_navVolAt = -100000;         // last C08 volume step attributed to navigation (0x058)
 
@@ -1956,7 +1958,13 @@ const char* const kTelHeld = "/fs/ram3/nbt-cp-tel-held";
 const char* const kTelForeign = "/fs/ram3/nbt-cp-tel-foreign";
 volatile unsigned g_telForeign = 0;     // MOST thread: the first foreign telephone connection in the table (0 none)
 
-void onAmAttached(nbt::DsiClient*, void*) { printf("[Tel] audio manager (DMMAudioManagement) attached\n"); }
+void onAmAttached(nbt::DsiClient*, void*) {
+    pthread_mutex_lock(&g_amMx);
+    g_amNotifRegistered = false;
+    g_amNotifRegMode = -1;
+    pthread_mutex_unlock(&g_amMx);
+    printf("[Tel] audio manager (DMMAudioManagement) attached\n");
+}
 void onAmData(nbt::DsiClient*, uint32_t type, uint32_t id, uint32_t seq, const uint8_t* p, uint32_t len, void*) {
     if (id < 0x80000000u || id > 0x80000007u) return;
     const bool pair = p && len >= 4;
@@ -2064,20 +2072,28 @@ void telHave(const char* line) {
     if (FILE* f = fopen(kTelHave, "w")) { fprintf(f, "%s %lu\n", line, g_telWantN); fclose(f); }
 }
 
-// up: registrations, RegisterResponses, RequestFocus (the rest in telFocusStep). False: not even sent.
+// up: registrations (once per attach), RegisterResponses, RequestFocus (the rest in telFocusStep). False: not even sent.
 bool telFocusUp(TelFocus& f) {
     f.regId = ++g_amRegNext;
     f.startAudio = f.setAudible = f.stopAudio = f.error = 0;
     f.goneMs = 0;
     pthread_mutex_lock(&g_amMx);
     bool ok = g_am.attached();
-    for (uint32_t k = 0; ok && k < 8; ++k) {
-        std::vector<uint8_t> none;
-        ok = g_amReg == AM_REG_HEADER ? g_am.sendStream(0x101u, 0x80000000u + k, none, f.regId)
-                                      : g_am.setNotification(0x80000000u + k);
+    const bool needNotif = ok && (!g_amNotifRegistered || g_amNotifRegMode != g_amReg);
+    if (needNotif) {
+        for (uint32_t k = 0; ok && k < 8; ++k) {
+            std::vector<uint8_t> none;
+            ok = g_amReg == AM_REG_HEADER ? g_am.sendStream(0x101u, 0x80000000u + k, none, f.regId)
+                                          : g_am.setNotification(0x80000000u + k);
+        }
+        if (ok) {
+            g_amNotifRegistered = true;
+            g_amNotifRegMode = g_amReg;
+        }
     }
     pthread_mutex_unlock(&g_amMx);
-    printf("[Tel] %s: info ids 0x80000000..7 registered (id %u): %s\n", f.name, f.regId, ok ? "sent" : "FAILED");
+    if (needNotif)
+        printf("[Tel] %s: info ids 0x80000000..7 registered (id %u): %s\n", f.name, f.regId, ok ? "sent" : "FAILED");
     if (!ok) return false;
     f.step = 1;                          // held from here on (kTelHeld before the requests)
     telHeldWrite();
@@ -2308,21 +2324,26 @@ void navHave(const char* line) {
 
 bool navWant() {
     static bool lastWant = false;
-    static unsigned long counter = ~0ul;
+    static unsigned long counter = ~0ul, lastHb = ~0ul;
     static long long movedMs = 0;
-    char b[48] = "", what[16] = "";
-    unsigned long n = 0;
+    static bool told = false;
+    char b[64] = "", what[16] = "";
+    unsigned long n = 0, hb = 0;
     if (FILE* f = fopen(kNavWant, "r")) {
         if (!fgets(b, sizeof(b), f)) b[0] = 0;
         fclose(f);
     }
-    if (sscanf(b, "%15s %lu", what, &n) != 2) what[0] = 0;
+    const int nf = sscanf(b, "%15s %lu %lu", what, &n, &hb);
+    if (nf < 2) what[0] = 0;
+    if (nf < 3) hb = 0;
     const bool want = !strcmp(what, "nav");
     const long long now = nowMs();
-    if (n != counter || want != lastWant) { counter = n; lastWant = want; movedMs = now; }
+    if (n != counter || hb != lastHb || want != lastWant) {
+        counter = n; lastHb = hb; lastWant = want; movedMs = now; told = false;
+    }
+    if (!want) told = false;
     g_navWantN = n;
     if (want && now - movedMs >= 3000) {
-        static bool told = false;
         if (!told) { told = true; printf("[Nav] nbt_carplay stopped refreshing nav-want (3 s): releasing\n"); }
         return false;
     }
@@ -3679,6 +3700,15 @@ void onKnob(const nbt::car::CcsEvent& ev, void*) {
     }
     const bool release = ev.kind == 1 && !ev.down;
     if (access("/fs/ram3/nbt-aa-hidden", F_OK) == 0 || !sessionPictureReady()) {
+        if (ev.keycode == nbt::AAK_DPAD_LEFT && ev.kind == 1 && ev.down && !ev.cancel &&
+            access("/fs/ram3/nbt-aa-hold-wait", F_OK) == 0) {
+            int fd = open("/fs/ram3/nbt-aa-leave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { if (write(fd, "LEFT", 4) < 0) {} close(fd); }
+            fd = open("/fs/ram3/nbt-aa-hold-left", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { if (write(fd, "1\n", 2) < 0) {} close(fd); }
+            printf("[Knob] TILT_LEFT on waiting page: flagged for return to previous iDrive menu\n");
+            return;
+        }
         if (!release) printf("[Knob] %s ignored: CarPlay picture not on screen\n", ev.what);
         return;
     }

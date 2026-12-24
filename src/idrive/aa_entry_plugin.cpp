@@ -25,6 +25,7 @@
 // TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
 #include "nbt_image_abi.hpp"
 #include "carplay_status_icon.h"
+#include "carplay_banner_png.h"
 #include "pdc_state.hpp"
 #include "vehicle_feed.hpp"
 #include "dr_page.hpp"
@@ -167,7 +168,10 @@ const unsigned kEvOpenApp=785, kOpenAppAction=728;
 const char* const kTuiKey="/fs/ram3/nbt-aa-tuikey";
 const char* const kRekey="/fs/ram3/nbt-aa-rekey";
 const char* const kTuiFsFlag="/fs/ram3/nbt-aa-tui-fs";   // present only while hold state 13 is in fullscreen mode
+const char* const kHoldWait="/fs/ram3/nbt-aa-hold-wait"; // present only while hold state 13 is focused in normal waiting view
+const char* const kHoldLeft="/fs/ram3/nbt-aa-hold-left"; // written by nbt_knob on TILT_LEFT while waiting view is focused
 const unsigned kHoldState=13, kFocus=1, kVisible=11;
+const unsigned kHoldBanner=5100, kHoldBannerModel=5101, kHoldSep=5102;
 // The status line of the hold state 13, model 761 (user 2026-12-04: iDrive covers the start of the line in full
 // screen): the status texts with leading spaces, ids kHoldPadFirst.. in the order of kHoldPadOf
 // (make_aa_entry_resources.py, HOLD_STATUS). Under it, on two lines, where the settings are (user 2026-12-04): model
@@ -180,7 +184,7 @@ const unsigned kHoldStatusModel=761, kHoldPadFirst=70;
 // (docs/FORK-CHANGES.md); "ready" when the first picture arrived. kStepWidth: emulator 2026-12-07, a line of 34
 // characters lost its start (iDrive shows the end of a label too long for it), 31 did not; 30 leaves room for wide
 // letters.
-const unsigned kStatusLabel=41, kStepLabel=1084, kStepModel1=1086, kStepModel2=1087, kStepWidth=30, kHoldPad=30;
+const unsigned kStatusLabel=41, kStepLabel=1084, kStepLabel2=1085, kStepModel1=1086, kStepModel2=1087, kStepWidth=28, kHoldPad=0;
 const unsigned kTuiSeeThrough=49;  // TERMINALUI_VIDEMODEVISIBLE: the page's layer for a video behind iDrive's window (rules_patch.hpp)
 const char* const kStepFile="/fs/ram3/nbt-aa-step";
 const unsigned kHoldPadOf[]={2,3,4,5,6,7,8,9,46};
@@ -1051,13 +1055,13 @@ public:
     int shownPromptGain;  // the Navigation prompt volume gauge's step as last set (-1: not yet)
     int shownGreyed[kGreyedCount];
     bmw::PluginApp* app;
-    bool stopping, polling, running, linesOff, tuiFullscreen;   // linesOff: holdLines; tuiFullscreen: kTuiFullscreenProperty state
-    long long behindOffMs;   // behind() ends then
+    bool stopping, polling, running, linesOff, tuiFullscreen, bannerPushed;   // linesOff: holdLines; tuiFullscreen: kTuiFullscreenProperty state
+    long long behindOffMs, tiltLeftReturnUntil;   // behind() ends then; TILT_LEFT 2nd BACK window on blank-screen bounce
     unsigned focusMask, visibleMask, menuMask;   // menuMask: our menu pages with the focus (2 settings, 4 system, 8 reset, 16 about, 64 logging,
                                                  // 512 dead reckoning, kPageBit << i: kPages[i])
     unsigned shownText, shownListenText, shownTitle; int shownBox[kBoxCount], shownListen, shownListenEnabled;
     char shownDr[drpage::kLines][drpage::kWidth]; int shownDrReset;   // page 61's lines as last set (-1: not yet)
-    char shownStep[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
+    char shownStep[160], shownStep2[160]; int shownStepping;   // page 13's session stage (showStep): -1 not shown yet
     long window; unsigned holds; long lastSideHold, lastAutoHold; long long lastSideHoldMs, lastHoldMs, lastFocusMs, lastBoxMs;
     Checker checker;
     Verifier verifier;
@@ -1066,11 +1070,11 @@ public:
     TargetPoll target;
     KeyWatch keyWatch;
     HoldSlot slots[kHoldCount];
-    Entry():app(0),stopping(false),polling(false),running(false),linesOff(false),tuiFullscreen(false),behindOffMs(0),focusMask(0),visibleMask(0),menuMask(0),
+    Entry():app(0),stopping(false),polling(false),running(false),linesOff(false),tuiFullscreen(false),bannerPushed(false),behindOffMs(0),tiltLeftReturnUntil(0),focusMask(0),visibleMask(0),menuMask(0),
             shownText(0),shownListenText(0),shownTitle(0),shownListen(-1),shownListenEnabled(-1),shownStepping(-1),window(0),holds(0),lastSideHold(0),lastAutoHold(0),lastSideHoldMs(-100000),lastHoldMs(-100000),lastFocusMs(0),lastBoxMs(-100000),
             backAdvanced(~0u,"back to the page before (BACK), a menu page has the focus"),backAbout(16,"back to the about page (BACK), there"),backDr(512,"back to the dead reckoning page (BACK), there"),showUntilMs(0),showRetryAtMs(0),showAnyway(false) {
         checker.e=this; verifier.e=this; redirectCheck.e=this; target.e=this; keyWatch.e=this; backAdvanced.e=this; backAbout.e=this; backDr.e=this; shownDrReset=-1;
-        shownStep[0]=0;
+        shownStep[0]=0; shownStep2[0]=0;
         for(unsigned i=0;i<kHoldCount;++i){slots[i].e=this;slots[i].idx=i;}
         for(int i=0;i<kBoxCount;++i){shownBox[i]=-1;boxSlots[i].e=this;boxSlots[i].i=i;}
         for(int c=0;c<kChoiceCount;++c){shownChoice[c]=shownRow[c]=-1;rowSlots[c].e=this;rowSlots[c].c=c;}
@@ -1310,15 +1314,22 @@ public:
         if(force||reset!=shownDrReset)app->setProperty(kDrButton,kPropEnabled,reset?*yes:*no);
         shownDrReset=reset;
     }
+    // Push the CarPlay hero banner image once to kHoldBannerModel so both Multimedia preview and waiting page display it.
+    void ensureBanner() {
+        if(bannerPushed||!app||stopping)return;
+        app->updateModel(kHoldBannerModel,bmw::Image(kCarPlayBannerPng,sizeof(kCarPlayBannerPng)));
+        bannerPushed=true;
+    }
     // Hold state 13 view: use fullscreen ONLY while a live CarPlay picture is actually up (running && pictureUp()).
-    // Keeping normal view while unconnected lets HmiMain3D handle BACK / MENU natively with zero lag or counter spoofing.
+    // Keeping normal view while unconnected lets HmiMain3D render native title/chrome and handle BACK / MENU natively.
     void holdView(const char* why) {
         static bmw::Parcel* on=new bmw::Parcel(true);
         static bmw::Parcel* off=new bmw::Parcel(false);
         const bool wantFs=running&&pictureUp();
         app->setProperty(kHoldState,kTuiFullscreenProperty,wantFs?*on:*off);
         tuiFullscreen=wantFs;
-        if(wantFs)touch(kTuiFsFlag); else unlink(kTuiFsFlag);
+        if(wantFs){touch(kTuiFsFlag);unlink(kHoldWait);}
+        else{unlink(kTuiFsFlag);if(holdFocused())touch(kHoldWait);else unlink(kHoldWait);}
         plog(why,wantFs?1:0);
     }
     static bool pictureUp() {   // the session's first picture has come: its stage is "ready"
@@ -1328,8 +1339,7 @@ public:
         const int n=read(fd,b,sizeof(b)-1);close(fd);
         return n>=5&&!strncmp(b,"ready",5);
     }
-    // the hold page's lines, off while a session shows its picture (pdc_state.hpp, holdLinesOff): the status line,
-    // OPTION hint and BACK hint; also transitions fullscreen state when the picture appears or disappears while focused.
+    // Toggle hold page components off while live CarPlay video is up, and restore them when waiting/previewing.
     void holdLines(bool session) {
         if(!app||stopping)return;
         const bool pic=session&&pictureUp();
@@ -1341,9 +1351,12 @@ public:
         linesOff=!linesOff;
         static bmw::Parcel* yes=new bmw::Parcel(true);
         static bmw::Parcel* no=new bmw::Parcel(false);
-        static const unsigned lines[]={kStatusLabel,848,849,987,989};
-        for(unsigned i=0;i<sizeof(lines)/sizeof(lines[0]);++i)
-            app->setProperty(lines[i],kPropVisible,linesOff||(lines[i]==kStatusLabel&&shownStepping==1)?*no:*yes);
+        static const unsigned always[]={kHoldBanner,kHoldSep,848,987,989};
+        for(unsigned i=0;i<sizeof(always)/sizeof(always[0]);++i)
+            app->setProperty(always[i],kPropVisible,linesOff?*no:*yes);
+        app->setProperty(kStatusLabel,kPropVisible,(linesOff||shownStepping==1)?*no:*yes);
+        app->setProperty(kStepLabel,kPropVisible,(!linesOff&&shownStepping==1)?*yes:*no);
+        app->setProperty(kStepLabel2,kPropVisible,(!linesOff&&shownStepping==1&&shownStep2[0])?*yes:*no);
         if(g_seeThrough)app->setProperty(kHoldState,kTuiSeeThrough,linesOff&&decoderMode()?*yes:*no);
         plog(linesOff?"hold page: its lines off (the picture is up)":"hold page: its lines back (no picture)",0);
     }
@@ -1431,7 +1444,12 @@ public:
         static bmw::Parcel* yes=new bmw::Parcel(true);
         static bmw::Parcel* no=new bmw::Parcel(false);
         if(!step[0]){
-            if(shownStepping!=0){app->setProperty(kStepLabel,kPropVisible,*no);app->setProperty(kStatusLabel,kPropVisible,linesOff?*no:*yes);}
+            if(shownStepping!=0){
+                app->setProperty(kStepLabel,kPropVisible,*no);
+                app->setProperty(kStepLabel2,kPropVisible,*no);
+                app->setProperty(kStatusLabel,kPropVisible,linesOff?*no:*yes);
+            }
+            shownStep2[0]=0;
             updateModelUtf8(app,kStepModel2,"");
             shownStepping=0;
             return;
@@ -1453,9 +1471,12 @@ public:
         const char* rest=step+cut;
         while(*rest==' ')++rest;
         snprintf(line2,sizeof(line2),"%*s%s",*rest?(int)kHoldPad:0,"",rest);
+        snprintf(shownStep2,sizeof(shownStep2),"%s",rest);
         updateModelUtf8(app,kStepModel1,line1);
         updateModelUtf8(app,kStepModel2,line2);
-        if(shownStepping!=1){app->setProperty(kStatusLabel,kPropVisible,*no);app->setProperty(kStepLabel,kPropVisible,*yes);}
+        app->setProperty(kStatusLabel,kPropVisible,*no);
+        app->setProperty(kStepLabel,kPropVisible,linesOff?*no:*yes);
+        app->setProperty(kStepLabel2,kPropVisible,(!linesOff&&*rest)?*yes:*no);
         shownStepping=1;
         plog(step,0);
     }
@@ -1805,6 +1826,16 @@ public:
         plog(focused?"hold focus 1, level":"hold focus 0, level",(int)s->idx);
         e->target.start();
         if(focused){
+            // If TILT_LEFT bounced off the empty container back onto state 13 after the 1st BACK, send one more BACK
+            // so iDrive pops cleanly to the previous menu (Multimedia list).
+            if(e->tiltLeftReturnUntil&&now_ms()<e->tiltLeftReturnUntil&&!(e->running&&pictureUp())){
+                e->tiltLeftReturnUntil=0;
+                const int bfd=open("/fs/ram3/nbt-aa-hmi-key",O_WRONLY|O_CREAT|O_TRUNC,0644);
+                if(bfd>=0){if(write(bfd,"02\n",3)!=3){}close(bfd);}
+                plog("hold state: TILT_LEFT 2nd BACK -> previous iDrive menu",0);
+                return true;
+            }
+            e->tiltLeftReturnUntil=0;
             // back on CarPlay / Android Auto during a call (user 2026-12-01: the driver's own way back, the menu entry or a
             // long BACK, after an iDrive key had ended it for this call, or a call that began in iDrive): iDrive's call
             // screens are sent back again from now on, as for a call that began over CarPlay / Android Auto
@@ -1835,6 +1866,7 @@ public:
             if(access(kBehind,F_OK)==0)e->behindOffMs=now_ms()+1000;   // iDrive's popup or page moves out over the picture first
             touch(kRequest);   // the phone for us now
             if(readStatus(&e->running)==kTxtServiceDown)launchService();   // service not running: start it now
+            e->ensureBanner();
             e->holdLines(e->running);   // before the page's first frame
             e->holdView(e->running&&pictureUp()?"hold state: focus, full screen, picture shown":"hold state: focus, normal view, waiting for picture");
             e->startPolling(50);
@@ -1844,8 +1876,19 @@ public:
             if(!e->holdFocused()){
                 e->tuiFullscreen=false;
                 unlink(kTuiFsFlag);
+                unlink(kHoldWait);
                 if(!e->menuMask)g_lumLeftMs=now_ms();
                 g_lastScreenClear.lost(now_ms());   // kLastOnAa off in 3 s, unless switching off
+                // TILT_LEFT on the unconnected waiting page makes HmiMain3D exit state 13 to an empty container;
+                // send BACK (which either returns directly or returns to state 13 where holdFocus sends the 2nd BACK).
+                if(unlink(kHoldLeft)==0){
+                    g_driverLeftMs=now_ms();
+                    e->showUntilMs=0;
+                    e->tiltLeftReturnUntil=now_ms()+2500;
+                    const int bfd=open("/fs/ram3/nbt-aa-hmi-key",O_WRONLY|O_CREAT|O_TRUNC,0644);
+                    if(bfd>=0){if(write(bfd,"02\n",3)!=3){}close(bfd);}
+                    plog("hold state: TILT_LEFT while waiting -> BACK to previous iDrive menu",0);
+                }
             }
             if(access(kHidden,F_OK)!=0)g_aaLeftMs=now_ms();   // lost the focus with the picture on screen
             if(redirectJump(e))return true;   // iDrive's jump after a redirected key: BACK at once (see kRedirect)
@@ -2009,6 +2052,7 @@ static void sbShutdown();
 
 void TargetPoll::run() {
     if(!app||!e||e->stopping){active=false;return;}
+    e->ensureBanner();
     oeDeferredTick();   // deferred OE hold-state registration & text-id row label once integration finishes
     oeProcessLeaveBack(e);
     bool running=false;
@@ -3371,6 +3415,14 @@ static void oeHookRequestBestState(void* self,unsigned /*userParam*/,int request
         return;
     }
 
+    static long long s_lastReqMs=0;
+    const long long reqNow=now_ms();
+    if(!forceStateChange&&requestFocus&&reqNow-s_lastReqMs<400){
+        plog("oe hook: duplicate requestBestState within 400 ms, ignored",(int)(reqNow-s_lastReqMs));
+        return;
+    }
+    if(requestFocus)s_lastReqMs=reqNow;
+
     pthread_mutex_lock(&g_oeMu);
     oeEnsureDeferredLocked();
     const unsigned long holdId=g_oeHoldHmiId;
@@ -4709,6 +4761,10 @@ void destroy(bmw::IPluginApp* p) {
     plog("destroy()",0);
     g_stopping=1;
     entry.stopping=true;
+    entry.bannerPushed=false;
+    entry.tiltLeftReturnUntil=0;
+    unlink(kHoldWait);
+    unlink(kHoldLeft);
     sbShutdown();
     pthread_mutex_lock(&g_keysMu);
     keysSwap(false);

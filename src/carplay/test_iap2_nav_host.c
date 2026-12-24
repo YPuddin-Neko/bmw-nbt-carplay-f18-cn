@@ -38,6 +38,7 @@ void audio_set_playing(int playing) { (void)playing; }
 void audio_track_changed(void) {}
 unsigned location_due(const char* link, struct loc_link* k, char out[LOC_MAX][LOC_SENTENCE]) { (void)link; (void)k; (void)out; return 0; }
 int location_enabled(void) { return 0; }
+int location_gps_enabled(void) { return 0; }
 int location_offers(void) { return 0; }
 void location_request(struct loc_link* k, unsigned kinds) { (void)k; (void)kinds; }
 int location_wait(const struct loc_link* k, int max_ms) { (void)k; return max_ms; }

@@ -51,9 +51,14 @@ const unsigned kTickMargin=2088, kTickMarginValue=2, kTickY=861;
 const unsigned char kTickYValue[4]={0x33,0x33,0x33,0x3f};   // 0.70f, little-endian
 const char* const kChoiceHint="Choice";
 const char* const kChoiceWidget="listc2type2d";
+const char* const kBannerHint="Banner";
 const unsigned kChoiceTopCut=3347, kChoiceBottomAlign=521, kChoiceBottomFont=481, kChoiceBottomFontValue=32;
 const unsigned kLayerUnblocked=2072;
+const unsigned kTbColHeight=941, kTbColWidth=945, kTbElemVis=1282, kTbEmptyVis=1309, kTbFirstColOff=1459, kTbLeftMargin=2087;
+const unsigned char kDisplayWidthFloat[4]={0x00,0x00,0xa0,0x44};   // 1280.0f, little-endian
 const int kDisplayWidth=1280, kPageBoxes=6;         // the boxes of "Layer" (2) and "Mask" (4)
+const unsigned kTitleWidth=800, kMainX=146, kMainGap=8;
+const unsigned kBannerW=380, kBannerH=96;
 const unsigned kBoxedCut[2]={853,901};              // Column1TextCuttingStyle, Column5TextCuttingStyle
 const unsigned kBoxedWrap=881;                      // Column3TextureWrapU
 const struct { unsigned id; int value; } kBoxedNumbers[]={{857,612},{870,54},{884,186},{895,50},{905,10},   // Column1Width ..
@@ -141,7 +146,14 @@ inline void propText(Buf& out,unsigned id,const char* value) {
     if(prop.bad)out.bad=true;
     bufFree(prop);
 }
-enum Kind { kBoxed, kTick, kChoice };
+inline void propFloat(Buf& out,unsigned id,const unsigned char le4[4]) {
+    Buf prop;bufInit(prop);
+    putNum(prop,1,id);putVarint(prop,2u<<3|5);put(prop,le4,4);
+    putBytes(out,16,prop.d,prop.n);
+    if(prop.bad)out.bad=true;
+    bufFree(prop);
+}
+enum Kind { kBoxed, kTick, kChoice, kBanner };
 // the widget with the sizes' properties left out, and its name changed where one is given; *names: how many it had
 inline bool bare(const unsigned char* p,size_t n,Buf& out,const char* name,int* names) {
     const unsigned char* end=p+n;Field f;
@@ -193,13 +205,50 @@ inline bool tickWidget(const unsigned char* p,size_t n,Buf& out) {
     const bool bad=prop.bad;bufFree(prop);
     return names==1&&!bad;
 }
+// image2d with its size boxes resized to kBannerW x kBannerH (the CarPlay waiting/preview page header banner)
+inline bool bannerSizes(const unsigned char* p,size_t n,Buf& out) {
+    const unsigned char* end=p+n;Field f;
+    while(p<end){
+        if(!next(p,end,f))return false;
+        if(f.field!=2||f.wire!=2){put(out,f.raw,f.rawLen);continue;}
+        Buf s;bufInit(s);
+        const unsigned char* sp=f.data;const unsigned char* const se=sp+f.len;Field sf;
+        bool ok=true;
+        while(ok&&sp<se){
+            if(!next(sp,se,sf)){ok=false;break;}
+            if(sf.field==5&&sf.wire==0)putNum(s,5,kBannerW);
+            else if(sf.field==6&&sf.wire==0)putNum(s,6,kBannerH);
+            else put(s,sf.raw,sf.rawLen);
+        }
+        putBytes(out,2,s.d,s.n);
+        const bool bad=s.bad;bufFree(s);
+        if(!ok||bad)return false;
+    }
+    return true;
+}
+inline bool bannerWidget(const unsigned char* p,size_t n,Buf& out) {
+    const unsigned char* end=p+n;Field f;int names=0;
+    while(p<end){
+        if(!next(p,end,f))return false;
+        if(f.field==1&&f.wire==2){++names;put(out,f.raw,f.rawLen);}
+        else if(f.field==5&&f.wire==2){
+            Buf s;bufInit(s);
+            const bool ok=bannerSizes(f.data,f.len,s);
+            putBytes(out,5,s.d,s.n);
+            const bool bad=s.bad;bufFree(s);
+            if(!ok||bad)return false;
+        }else put(out,f.raw,f.rawLen);
+    }
+    return names==1&&!out.bad;
+}
 inline bool component(const unsigned char* p,size_t n,Buf& out,Kind kind) {
     const unsigned char* end=p+n;Field f;int widgets=0;
     while(p<end){
         if(!next(p,end,f))return false;
         if(f.field!=5||f.wire!=2){put(out,f.raw,f.rawLen);continue;}
         Buf w;bufInit(w);
-        const bool ok=kind==kBoxed?boxedWidget(f.data,f.len,w):kind==kTick?tickWidget(f.data,f.len,w):choiceWidget(f.data,f.len,w);
+        const bool ok=kind==kBoxed?boxedWidget(f.data,f.len,w):kind==kTick?tickWidget(f.data,f.len,w):
+                      kind==kChoice?choiceWidget(f.data,f.len,w):bannerWidget(f.data,f.len,w);
         putBytes(out,5,w.d,w.n);
         const bool bad=w.bad;bufFree(w);
         if(!ok||bad)return false;
@@ -218,8 +267,154 @@ inline bool ruleFor(const char* tag,const unsigned char* p,size_t n,const char* 
     return tagged&&hinted;
 }
 inline bool listRule(const unsigned char* p,size_t n,const char* hint,bool* understood) { return ruleFor("list",p,n,hint,understood); }
-// the <terminalUI> rule: "Layer" from the left edge (BMW leaves its toolbar free) and unblocked, "Mask" to the right of
-// the display. level: how deep in state 2, container 7, component 8, widget 5, sizes 5, box 2; x: where the boxes go
+inline bool imageRule(const unsigned char* p,size_t n,const char* hint,bool* understood) { return ruleFor("image",p,n,hint,understood); }
+// Patch Main container in <terminalUI> to match native hmiState: left margin 146, gap 8, title2d width 800
+inline bool patchMainContainer(const unsigned char* p,size_t n,Buf& out) {
+    const unsigned char* end=p+n;Field f;
+    while(p<end){
+        if(!next(p,end,f))return false;
+        if(f.field==5&&f.wire==2){   // Main container layout (f2=top, f3=left, f4=gap, f5=rowH, f6=dir)
+            Buf m;bufInit(m);
+            const unsigned char* mp=f.data;const unsigned char* const me=mp+f.len;Field mf;
+            bool ok=true;
+            while(ok&&mp<me){
+                if(!next(mp,me,mf)){ok=false;break;}
+                if(mf.field==3&&mf.wire==0)putNum(m,3,kMainX);
+                else if(mf.field==4&&mf.wire==0)putNum(m,4,kMainGap);
+                else put(m,mf.raw,mf.rawLen);
+            }
+            putBytes(out,5,m.d,m.n);
+            const bool bad=m.bad;bufFree(m);
+            if(!ok||bad)return false;
+        }else if(f.field==8&&f.wire==2){   // component: widen title2d boxes from 184 to kTitleWidth (800)
+            Buf c;bufInit(c);
+            const unsigned char* cp=f.data;const unsigned char* const ce=cp+f.len;Field cf;
+            bool ok=true;
+            while(ok&&cp<ce){
+                if(!next(cp,ce,cf)){ok=false;break;}
+                if(cf.field!=5||cf.wire!=2){put(c,cf.raw,cf.rawLen);continue;}
+                // Check if widget is title2d
+                bool isTitle=false;
+                {
+                    const unsigned char* wp=cf.data;const unsigned char* const we=wp+cf.len;Field wf;
+                    while(wp<we&&next(wp,we,wf))if(is(wf,1,"title2d")){isTitle=true;break;}
+                }
+                if(!isTitle){put(c,cf.raw,cf.rawLen);continue;}
+                Buf w;bufInit(w);
+                const unsigned char* wp=cf.data;const unsigned char* const we=wp+cf.len;Field wf;
+                while(ok&&wp<we){
+                    if(!next(wp,we,wf)){ok=false;break;}
+                    if(wf.field!=5||wf.wire!=2){put(w,wf.raw,wf.rawLen);continue;}
+                    Buf sz;bufInit(sz);
+                    const unsigned char* sp=wf.data;const unsigned char* const se=sp+wf.len;Field sf;
+                    while(ok&&sp<se){
+                        if(!next(sp,se,sf)){ok=false;break;}
+                        if(sf.field!=2||sf.wire!=2){put(sz,sf.raw,sf.rawLen);continue;}
+                        Buf bx;bufInit(bx);
+                        const unsigned char* bp=sf.data;const unsigned char* const be=bp+sf.len;Field bf;
+                        while(ok&&bp<be){
+                            if(!next(bp,be,bf)){ok=false;break;}
+                            if(bf.field==5&&bf.wire==0)putNum(bx,5,kTitleWidth);
+                            else put(bx,bf.raw,bf.rawLen);
+                        }
+                        putBytes(sz,2,bx.d,bx.n);
+                        if(bx.bad)ok=false;
+                        bufFree(bx);
+                    }
+                    putBytes(w,5,sz.d,sz.n);
+                    if(sz.bad)ok=false;
+                    bufFree(sz);
+                }
+                putBytes(c,5,w.d,w.n);
+                if(w.bad)ok=false;
+                bufFree(w);
+            }
+            putBytes(out,8,c.d,c.n);
+            const bool bad=c.bad;bufFree(c);
+            if(!ok||bad)return false;
+        }else put(out,f.raw,f.rawLen);
+    }
+    return !out.bad;
+}
+// Hide the empty toolbarlist2d cell (EmptyElementVisible=0, ElementVisible=0, 0x0 size, FirstColumnOffset=1280.0f)
+// while keeping ToolbarComponents focusable (f3=1) so HmiMain3D keeps the active iDrive controller chrome & bright page.
+inline bool patchToolbarContainer(const unsigned char* p,size_t n,Buf& out) {
+    const unsigned char* end=p+n;Field f;
+    while(p<end){
+        if(!next(p,end,f))return false;
+        if(f.field==6&&f.wire==2){
+            Buf b;bufInit(b);
+            const unsigned char* bp=f.data;const unsigned char* const be=bp+f.len;Field bf;
+            bool ok=true;
+            while(ok&&bp<be){
+                if(!next(bp,be,bf)){ok=false;break;}
+                if((bf.field==2||bf.field==3)&&bf.wire==0)putNum(b,bf.field,kDisplayWidth);
+                else if((bf.field==6||bf.field==7)&&bf.wire==0)putNum(b,bf.field,0);
+                else put(b,bf.raw,bf.rawLen);
+            }
+            putBytes(out,6,b.d,b.n);
+            const bool bad=b.bad;bufFree(b);
+            if(!ok||bad)return false;
+        }else if(f.field==8&&f.wire==2){
+            bool isBar=false;
+            {
+                const unsigned char* cp=f.data;const unsigned char* const ce=cp+f.len;Field cf;
+                while(cp<ce&&next(cp,ce,cf))if(is(cf,2,"defaultControlBar")){isBar=true;break;}
+            }
+            if(!isBar){put(out,f.raw,f.rawLen);continue;}
+            Buf c;bufInit(c);
+            const unsigned char* cp=f.data;const unsigned char* const ce=cp+f.len;Field cf;
+            bool ok=true;
+            while(ok&&cp<ce){
+                if(!next(cp,ce,cf)){ok=false;break;}
+                if(cf.field!=5||cf.wire!=2){put(c,cf.raw,cf.rawLen);continue;}
+                Buf w;bufInit(w);
+                const unsigned char* wp=cf.data;const unsigned char* const we=wp+cf.len;Field wf;
+                while(ok&&wp<we){
+                    if(!next(wp,we,wf)){ok=false;break;}
+                    if(wf.field!=5||wf.wire!=2){put(w,wf.raw,wf.rawLen);continue;}
+                    Buf sz;bufInit(sz);
+                    const unsigned char* sp=wf.data;const unsigned char* const se=sp+wf.len;Field sf;
+                    while(ok&&sp<se){
+                        if(!next(sp,se,sf)){ok=false;break;}
+                        if(sf.field==1&&sf.wire==2){putBytes(sz,1,"static",6);continue;}
+                        if(sf.field!=2||sf.wire!=2){put(sz,sf.raw,sf.rawLen);continue;}
+                        Buf bx;bufInit(bx);
+                        const unsigned char* bp=sf.data;const unsigned char* const be=bp+sf.len;Field bf;
+                        while(ok&&bp<be){
+                            if(!next(bp,be,bf)){ok=false;break;}
+                            if((bf.field==3||bf.field==4)&&bf.wire==0)putNum(bx,bf.field,kDisplayWidth);
+                            else if((bf.field==5||bf.field==6)&&bf.wire==0)putNum(bx,bf.field,0);
+                            else put(bx,bf.raw,bf.rawLen);
+                        }
+                        putBytes(sz,2,bx.d,bx.n);
+                        if(bx.bad)ok=false;
+                        bufFree(bx);
+                    }
+                    putBytes(w,5,sz.d,sz.n);
+                    if(sz.bad)ok=false;
+                    bufFree(sz);
+                }
+                // Override toolbarlist2d view properties so no blank gray square renders when toolbar has 0 items
+                propNum(w,kTbEmptyVis,0);
+                propNum(w,kTbElemVis,0);
+                propNum(w,kTbColWidth,0);
+                propNum(w,kTbColHeight,0);
+                propNum(w,kTbLeftMargin,kDisplayWidth);
+                propFloat(w,kTbFirstColOff,kDisplayWidthFloat);
+                putBytes(c,5,w.d,w.n);
+                if(w.bad)ok=false;
+                bufFree(w);
+            }
+            putBytes(out,8,c.d,c.n);
+            const bool bad=c.bad;bufFree(c);
+            if(!ok||bad)return false;
+        }else put(out,f.raw,f.rawLen);
+    }
+    return !out.bad;
+}
+// the <terminalUI> rule: "Layer" from the left edge and unblocked, "Mask" and empty "ToolbarComponents" off-screen,
+// "Main" aligned to native hmiState (x=146, gap=8, title2d width=800).
 inline bool seeThroughPage(const unsigned char* p,size_t n,Buf& out,int level,int x,int* boxes) {
     static const unsigned kPath[]={2,7,8,5,5,2};
     const unsigned char* end=p+n;Field f;
@@ -230,6 +425,22 @@ inline bool seeThroughPage(const unsigned char* p,size_t n,Buf& out,int level,in
         if(in&&level==1){
             Field name;const unsigned char* q=f.data;
             if(!next(q,f.data+f.len,name))return false;
+            if(is(name,1,"Main")){
+                Buf b;bufInit(b);
+                const bool ok=patchMainContainer(f.data,f.len,b);
+                putBytes(out,f.field,b.d,b.n);
+                const bool bad=b.bad;bufFree(b);
+                if(!ok||bad)return false;
+                continue;
+            }
+            if(is(name,1,"ToolbarComponents")){
+                Buf b;bufInit(b);
+                const bool ok=patchToolbarContainer(f.data,f.len,b);
+                putBytes(out,f.field,b.d,b.n);
+                const bool bad=b.bad;bufFree(b);
+                if(!ok||bad)return false;
+                continue;
+            }
             const bool layer=is(name,1,"Layer");
             in=layer||is(name,1,"Mask");x=layer?0:kDisplayWidth;
         }
@@ -283,19 +494,23 @@ inline Result patch(const unsigned char* in,size_t n,Buf& out) {
     Field top;
     if(!n||!next(p,end,top)||top.field!=1||top.wire!=2||p!=end)return kNotUnderstood;
     const unsigned char* q=top.data;const unsigned char* const qe=q+top.len;
-    Field rule=Field(),base,plain,page=Field();bool haveBase=false,havePlain=false,havePage=false,boxed=false,ticked=false,choice=false,understood=true;
+    Field rule=Field(),base,plain,page=Field(),img=Field();
+    bool haveBase=false,havePlain=false,havePage=false,haveImg=false;
+    bool boxed=false,ticked=false,choice=false,banner=false,understood=true;
     while(q<qe){
         if(!next(q,qe,rule)||rule.field!=1||rule.wire!=2)return kNotUnderstood;
         if(listRule(rule.data,rule.len,kBoxedHint,&understood))boxed=true;
         if(listRule(rule.data,rule.len,kTickHint,&understood))ticked=true;
         if(listRule(rule.data,rule.len,kChoiceHint,&understood))choice=true;
+        if(imageRule(rule.data,rule.len,kBannerHint,&understood))banner=true;
         if(!haveBase&&listRule(rule.data,rule.len,kBaseHint,&understood)){base=rule;haveBase=true;}
         if(!havePlain&&listRule(rule.data,rule.len,"",&understood)){plain=rule;havePlain=true;}
         if(!havePage&&ruleFor("terminalUI",rule.data,rule.len,"",&understood)){page=rule;havePage=true;}
+        if(!haveImg&&imageRule(rule.data,rule.len,"",&understood)){img=rule;haveImg=true;}
         if(!understood)return kNotUnderstood;
     }
-    if(boxed&&ticked&&choice)return kAlready;
-    if(boxed||ticked||choice||!haveBase||!havePlain)return kNotUnderstood;
+    if(boxed&&ticked&&choice&&(!haveImg||banner))return kAlready;
+    if(boxed||ticked||choice||banner||!haveBase||!havePlain)return kNotUnderstood;
     Buf ours,rules;bufInit(ours);bufInit(rules);
     int boxes=0;
     const bool see=havePage&&seeThroughPage(page.data,page.len,ours,0,0,&boxes)&&boxes==kPageBoxes&&!ours.bad;
@@ -305,6 +520,7 @@ inline Result patch(const unsigned char* in,size_t n,Buf& out) {
         if(see&&rule.raw==page.raw)putBytes(rules,1,ours.d,ours.n);
         else put(rules,rule.raw,rule.rawLen);
         if(rule.raw==base.raw)ok=derive(plain,kBoxedHint,kBoxed,rules)&&derive(plain,kTickHint,kTick,rules)&&derive(base,kChoiceHint,kChoice,rules);
+        if(haveImg&&rule.raw==img.raw)ok=ok&&derive(img,kBannerHint,kBanner,rules);
     }
     putBytes(out,1,rules.d,rules.n);
     ok=ok&&!rules.bad&&!out.bad;

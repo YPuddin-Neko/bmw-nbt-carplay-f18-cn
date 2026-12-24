@@ -205,8 +205,15 @@ if test -f $S/nbt_cluster -a ! -e $P/cluster-off; then
   slay nbt_cluster 2>/dev/null
   sleep 1
   cp $S/nbt_cluster $R/nbt_cluster && chmod 700 $R/nbt_cluster
-  # 6WA or 6WB is asked at the start; touch $P/cluster-6wa or $P/cluster-6wb to skip the question
+  # 6WA or 6WB is asked at the start; honor $P/cluster.layout ("6wa"/"6wb") or $P/cluster-6wa / $P/cluster-6wb
   CA=
+  if test -f $P/cluster.layout; then
+    CL=$(cat $P/cluster.layout 2>/dev/null)
+    case "$CL" in
+      6wa*|6WA*) CA=--6wa ;;
+      6wb*|6WB*) CA=--6wb ;;
+    esac
+  fi
   test -e $P/cluster-6wa && CA=--6wa
   test -e $P/cluster-6wb && CA=--6wb
   # a 6WA whose BMW navigation uses other areas (some F10 / F11 / F15): nbt_cluster asks the cluster and takes that

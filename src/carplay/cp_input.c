@@ -34,6 +34,7 @@
 #include "cp.h"
 
 static int g_select, g_back, g_home;
+static long long g_select_down_ms, g_home_down_ms;
 
 /* A tilt is the knob at the end of its travel for a moment. X and Y are absolute axes of -127..127
  * (KNOB_DESCRIPTOR), and iOS takes the middle tenth of such an axis as rest (IOHIDFamily, IOHIDEventDriver.cpp:
@@ -42,8 +43,10 @@ static int g_select, g_back, g_home;
  * st1ng/nbtevo-carplay-advanced, src/pinch.c, an NBT Evo with the same X / Y descriptor: +-1 "moved nothing" there);
  * why 80 ms and not less is not said there. Car, 2026-12-08 (F11, iPhone 15, iOS 27.2): the focus moves in all four
  * directions. The wait is in the thread that reads input.fifo, so a key right after a tilt is sent up to 80 ms
- * later; tilts come from a hand, a few a second. */
-enum { TILT = 127, TILT_MS = 80 };
+ * later; tilts come from a hand, a few a second.
+ * PRESS_MIN_MS: minimum hold duration when press and release arrive back-to-back (e.g. push-long-home short press),
+ * avoiding 0 ms HID button pulses while adding zero delay to normal human presses. */
+enum { TILT = 127, TILT_MS = 80, PRESS_MIN_MS = 50 };
 
 static void knob(int x, int y, int wheel)
 {
@@ -128,7 +131,13 @@ static void line(const char* l)
         }
         break;
     case 23:
+        if (!value && g_select && g_select_down_ms) {
+            const long long held = ms_now() - g_select_down_ms;
+            if (held >= 0 && held < PRESS_MIN_MS)
+                usleep((unsigned)(PRESS_MIN_MS - held) * 1000u);
+        }
         g_select = value != 0;
+        g_select_down_ms = g_select ? ms_now() : 0;
         knob(0, 0, 0);
         break;
     case 4:
@@ -136,7 +145,13 @@ static void line(const char* l)
         knob(0, 0, 0);
         break;
     case 3:
+        if (!value && g_home && g_home_down_ms) {
+            const long long held = ms_now() - g_home_down_ms;
+            if (held >= 0 && held < PRESS_MIN_MS)
+                usleep((unsigned)(PRESS_MIN_MS - held) * 1000u);
+        }
         g_home = value != 0;
+        g_home_down_ms = g_home ? ms_now() : 0;
         knob(0, 0, 0);
         break;
     case 85:

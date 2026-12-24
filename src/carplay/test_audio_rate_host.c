@@ -36,6 +36,7 @@ void put32le(unsigned char* p, unsigned v) { put16le(p, v); put16le(p + 2, v >> 
 void input_media_key(unsigned code) { (void)code; }
 void net_close(int s) { (void)s; }
 int net_recvfrom(int s, void* b, int n, int t, struct net_addr* from) { (void)s; (void)b; (void)n; (void)t; (void)from; return -1; }
+int net_sendto(int s, const void* b, int n, const struct net_addr* to) { (void)s; (void)b; (void)n; (void)to; return -1; }
 int net_udp(unsigned short port, unsigned short* bound) { (void)port; (void)bound; return -1; }
 int aead_open(const unsigned char key[32], const unsigned char nonce[12], const unsigned char* aad, unsigned aadn,
               const unsigned char* in, unsigned n, unsigned char* out)

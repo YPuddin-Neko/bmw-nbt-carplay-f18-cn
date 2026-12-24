@@ -149,16 +149,12 @@
       <textIdModel id="756" textId="55" preinst="false"/>
       <!-- "Listen to audio" / "Listen to CarPlay" / "Listen to Android Auto": by the phone's kind (plugin) -->
       <textIdModel id="757" textId="59" preinst="false"/>
-      <!-- the full-screen page's status line: the status texts with leading spaces (ids 70.., make_aa_entry_resources.py
-           HOLD_STATUS; user 2026-12-04: iDrive covers the line's start there) -->
-      <textIdModel id="761" textId="70" preinst="false"/>
-      <!-- under it, on two lines (user 2026-12-04): "Press OPTION for" (762), then "Settings." (763, text 79), with
-           the same leading spaces -->
-      <textIdModel id="762" textId="67" preinst="false"/>
-      <textIdModel id="763" textId="79" preinst="false"/>
-      <!-- and under those (user 2026-12-06): "Hold BACK to go to" / "previous screen in iDrive.", padded alike -->
-      <textIdModel id="988" textId="109" preinst="false"/>
-      <textIdModel id="990" textId="110" preinst="false"/>
+      <!-- hold page status and concise native-aligned hints -->
+      <textIdModel id="761" modelType="Highlight" textId="70" preinst="false"/>
+      <textIdModel id="762" modelType="Info" textId="67" preinst="false"/>
+      <textIdModel id="763" modelType="Info" textId="79" preinst="false"/>
+      <textIdModel id="988" modelType="Info" textId="109" preinst="false"/>
+      <textIdModel id="990" modelType="Info" textId="110" preinst="false"/>
       <!-- the page titles: "CarPlay / Android Auto" / "Apple CarPlay" / "Android Auto" by the phone (plugin). Not the entry
            button's model 3, which stays as it is: start at boot broke with model 3 changed at run time (car 2026-11-28) -->
       <textIdModel id="759" textId="1" preinst="false"/>
@@ -188,8 +184,9 @@
       <textIdModel id="1046" textId="151" preinst="false"/>
       <textIdModel id="1051" textId="153" preinst="false"/>
       <!-- page 13's session stage, two lines (plugin) -->
-      <raDataModel id="1086"/>
-      <raDataModel id="1087"/>
+      <raDataModel id="1086" modelType="Highlight"/>
+      <raDataModel id="1087" modelType="Highlight"/>
+      <raImageModel id="5101" modelType="Banner"/>
       <!-- Logging (page 56): the row and the title, the checkbox, four grey lines (free text, English only; plugin) and
            the note on the * -->
       <textIdModel id="1090" textId="162" preinst="false"/>
@@ -328,14 +325,15 @@
            textModel 759: the title of iDrive's option panel. -->
       <terminalUI action="726" id="13" textModel="759">
         <components>
-          <label id="41" model="761" text="                              请通过 USB 或无线连接 iPhone"/>
+          <image id="5100" model="5101"/>
+          <separator id="5102"/>
+          <label id="41" model="761" text="请通过 USB 或无线连接 iPhone"/>
           <!-- the session's stage on two lines while connecting -->
           <label id="1084" model="1086" text=""><properties><property id="3" value="false"/></properties></label>
-          <label id="1085" model="1087" text=""/>
-          <label id="848" model="762" text="                              按 OPTION 键进入"/>
-          <label id="849" model="763" text="                              CarPlay 设置"/>
-          <label id="987" model="988" text="                              按 BACK 键返回"/>
-          <label id="989" model="990" text="                              iDrive 上一界面"/>
+          <label id="1085" model="1087" text=""><properties><property id="3" value="false"/></properties></label>
+          <label id="848" model="762" text="USB 插入或蓝牙连接自动启动"/>
+          <label id="987" model="988" text="按 OPTION 键进入 CarPlay 设置"/>
+          <label id="989" model="990" text="按 BACK 键或向左推旋钮返回"/>
         </components>
         <optionComponents>
           <button id="829" action="704" model="758" text="设置"/>

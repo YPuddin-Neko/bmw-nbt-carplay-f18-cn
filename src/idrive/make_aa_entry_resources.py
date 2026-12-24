@@ -74,15 +74,15 @@ GERMAN = {
     61: 'Apple CarPlay hoeren',
     62: 'CarPlay Einstellungen',
     63: 'CarPlay Einstellungen',
-    67: 'OPTION druecken fuer',
-    68: 'CarPlay Einstellungen.',
-    69: 'CarPlay Einstellungen.',
-    79: 'CarPlay Einstellungen.',
+    67: 'Per USB oder Bluetooth verbinden',
+    68: 'CarPlay Einstellungen',
+    69: 'CarPlay Einstellungen',
+    79: 'CarPlay Einstellungen',
     # Developer Options: the note on the *
     80: 'Optionen mit * gelten nach System > Neustart',
-    # the main page, under the OPTION hint
-    109: 'BACK druecken: zurueck zum',
-    110: 'vorherigen iDrive-Bildschirm.',
+    # the main page hints
+    109: 'OPTION druecken fuer Einstellungen',
+    110: 'BACK oder nach links fuer Zurueck',
     # About
     144: 'Info',
     145: 'NBT CarPlay fuer BMW NBT',
@@ -192,13 +192,13 @@ ENGLISH = {
     61: 'Listen to Apple CarPlay',
     62: 'CarPlay Settings',
     63: 'CarPlay Settings',
-    67: 'Press OPTION for',
-    68: 'CarPlay Settings.',
-    69: 'CarPlay Settings.',
-    79: 'CarPlay Settings.',
+    67: 'Connect via USB or Bluetooth',
+    68: 'CarPlay Settings',
+    69: 'CarPlay Settings',
+    79: 'CarPlay Settings',
     80: 'Options marked * apply after System > Reboot',
-    109: 'Press BACK to go to',
-    110: 'previous screen in iDrive.',
+    109: 'Press OPTION for CarPlay Settings',
+    110: 'Press BACK or tilt left to go back',
     # About
     144: 'About',
     145: 'NBT CarPlay for BMW NBT',
@@ -308,13 +308,13 @@ CHINESE = {
     61: '切换 CarPlay 音频',
     62: 'CarPlay 设置',
     63: 'CarPlay 设置',
-    67: '按 OPTION 键进入',
+    67: 'USB 插入或蓝牙连接自动启动',
     68: 'CarPlay 设置',
     69: 'CarPlay 设置',
     79: 'CarPlay 设置',
     80: '带 * 选项需在“系统 -> 重启主机”后生效',
-    109: '按 BACK 键返回',
-    110: 'iDrive 上一界面',
+    109: '按 OPTION 键进入 CarPlay 设置',
+    110: '按 BACK 键或向左推旋钮返回',
     144: '关于',
     145: 'NBT CarPlay · 宝马 NBT 无线 CarPlay',
     146: '\u00a9 2026 Valentin Radu. All rights reserved.',
@@ -374,17 +374,13 @@ for texts, prefix in ((ENGLISH, 'Navigation prompt volume'), (GERMAN, 'Navigatio
     for i in range(13):
         db = -12 + 2 * i
         texts[PROMPT_GAIN_FIRST + i] = '%s：%s dB' % (prefix, '0' if db == 0 else '%+d' % db) if texts is CHINESE else '%s: %s dB' % (prefix, '0' if db == 0 else '%+d' % db)
-# The status lines once more for the full-screen page (state 13, iDrive's TerminalUI type; user 2026-12-04): there an
-# element of iDrive's covers the line's start, so these copies start with HOLD_PAD spaces. Ids HOLD_FIRST.. in the
-# order of HOLD_STATUS; the plugin maps them the same way (aa_entry_plugin.cpp, kHoldPadFirst).
-HOLD_PAD = 30   # 20 until 2026-12-04 (car: "Device connected" lost its "Devi")
+# Status text ids for hold state 13 (no leading space padding: rules_patch aligns Main to native x=146).
+HOLD_PAD = 0
 HOLD_FIRST = 70
 HOLD_STATUS = (2, 3, 4, 5, 6, 7, 8, 9, 46)
 for texts in (GERMAN, ENGLISH, CHINESE):
     for i, base in enumerate(HOLD_STATUS):
         texts[HOLD_FIRST + i] = ' ' * HOLD_PAD + texts[base].strip() if texts[base].strip() else texts[base]
-    # the two lines under the status, where the settings are (user 2026-12-04): "Press OPTION for" (67), then
-    # "Settings." (79; 68 / 69 kept as aliases); under them what a long BACK does (109 / 110, user 2026-12-06); padded alike
     for i in (67, 68, 69, 79, 109, 110):
         texts[i] = ' ' * HOLD_PAD + texts[i]
 languages = [
