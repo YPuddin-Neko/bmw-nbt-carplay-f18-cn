@@ -1933,6 +1933,13 @@ struct TelFocus {
 };
 TelFocus g_telRing = { "ring", 0x80, 0x01, 0, 0, 0, false, false, 0, 0, 0, 0, 0, 0 };
 TelFocus g_telCall = { "call", 0x15, 0x01, 0, 0, 0, false, false, 0, 0, 0, 0, 0, 0 };
+TelFocus g_navFocus = { "nav", 0x1a, 0x01, 0, 0, 0, false, false, 0, 0, 0, 0, 0, 0 };
+const char* const kNavWant = "/fs/ram3/nbt-cp-nav-want";
+const char* const kNavHave = "/fs/ram3/nbt-cp-nav-have";
+bool g_amRegExplicit = false;           // true when NBT_AM_REG env var explicitly pinned the mode
+bool g_amRegLocked = false;             // true once any AudioManagement focus receives StartAudio
+volatile bool g_navInTable = false;     // MOST thread: 0x058 (eSRC_NAV_AUTO) active in 100E C03 table
+long long g_navVolAt = -100000;         // last C08 volume step attributed to navigation (0x058)
 
 uint32_t le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
@@ -1954,15 +1961,17 @@ void onAmData(nbt::DsiClient*, uint32_t type, uint32_t id, uint32_t seq, const u
     if (id < 0x80000000u || id > 0x80000007u) return;
     const bool pair = p && len >= 4;
     const uint32_t src = pair ? le32(p) : 0;
-    TelFocus* f = src == g_telRing.source ? &g_telRing : src == g_telCall.source ? &g_telCall : 0;
+    TelFocus* f = src == g_telRing.source ? &g_telRing : src == g_telCall.source ? &g_telCall
+                : src == g_navFocus.source ? &g_navFocus : 0;
     if (!pair) f = g_telRing.step == 1 || g_telRing.step == 2 || g_telRing.step == 4 ? &g_telRing
-                 : g_telCall.step == 1 || g_telCall.step == 2 || g_telCall.step == 4 ? &g_telCall : 0;
+                 : g_telCall.step == 1 || g_telCall.step == 2 || g_telCall.step == 4 ? &g_telCall
+                 : g_navFocus.step == 1 || g_navFocus.step == 2 || g_navFocus.step == 4 ? &g_navFocus : 0;
     const char* const what = id == 0x80000003u ? "StartAudio" : id == 0x80000004u ? "SetAudible"
                            : id == 0x80000006u ? "StopAudio" : id == 0x80000007u ? "ErrorAudio" : "info";
     printf("[Tel] %s (0x%08x, type 0x%x, seq %u) for %s%s\n", what, id, type, seq, f ? f->name : "nothing of ours",
            pair ? "" : " (no pair in it: taken for the one waiting)");
     if (!f) return;
-    if (id == 0x80000003u) f->startAudio = 1;
+    if (id == 0x80000003u) { f->startAudio = 1; g_amRegLocked = true; }
     else if (id == 0x80000004u) f->setAudible = 1;
     else if (id == 0x80000006u) f->stopAudio = 1;
     else if (id == 0x80000007u) f->error = 1;
@@ -1989,18 +1998,19 @@ bool g_telBusy = false;
 long long g_telBusyMs = 0;
 
 void telHeldWrite() {
-    const bool ring = g_telRing.step != 0, call = g_telCall.step != 0;
-    if (!ring && !call && !g_nadHeld) { unlink(kTelHeld); return; }
+    const bool ring = g_telRing.step != 0, call = g_telCall.step != 0, nav = g_navFocus.step != 0;
+    if (!ring && !call && !nav && !g_nadHeld) { unlink(kTelHeld); return; }
     if (FILE* f = fopen(kTelHeld, "w")) {
         if (ring) fputs("focus 0x80\n", f);
         if (call) fputs("focus 0x15\n", f);
+        if (nav) fputs("focus 0x1a\n", f);
         if (g_nadHeld) fputs("scenario AmxHandsfree_NAD\n", f);
         fclose(f);
     }
 }
 
 // at the start: what a nbt_knob before us left held (kTelHeld), released once the DSI clients are attached
-int g_telCleanup = 0;                   // 1 focus 0x80, 2 focus 0x15, 4 scenario
+int g_telCleanup = 0;                   // 1 focus 0x80, 2 focus 0x15, 4 scenario, 8 focus 0x1a
 long long g_telCleanupSince = 0;
 bool hfSendScenario(uint32_t req, const char* scenario, bool nad, const char* why);
 bool amSend(uint32_t req, const TelFocus& f, bool withReg, const char* what);
@@ -2012,19 +2022,22 @@ void telCleanupLoad() {
         if (!strncmp(line, "focus 0x80", 10)) g_telCleanup |= 1;
         else if (!strncmp(line, "focus 0x15", 10)) g_telCleanup |= 2;
         else if (!strncmp(line, "scenario", 8)) g_telCleanup |= 4;
+        else if (!strncmp(line, "focus 0x1a", 10)) g_telCleanup |= 8;
     }
     fclose(f);
     g_telCleanupSince = nowMs();
-    printf("[Tel] left held by an earlier run: %s%s%s\n", g_telCleanup & 1 ? "ring focus " : "",
-           g_telCleanup & 2 ? "call focus " : "", g_telCleanup & 4 ? "AmxHandsfree_NAD" : "");
+    printf("[Tel] left held by an earlier run: %s%s%s%s\n", g_telCleanup & 1 ? "ring focus " : "",
+           g_telCleanup & 2 ? "call focus " : "", g_telCleanup & 8 ? "nav focus " : "",
+           g_telCleanup & 4 ? "AmxHandsfree_NAD" : "");
 }
 // true while it is still to be done (nothing new is asked meanwhile)
 bool telCleanupStep() {
     if (!g_telCleanup) return false;
-    if (g_telCleanup & 3 && g_am.attached()) {
+    if (g_telCleanup & 11 && g_am.attached()) {
         if (g_telCleanup & 1) amSend(3, g_telRing, false, "ReleaseFocus (left over)");
         if (g_telCleanup & 2) amSend(3, g_telCall, false, "ReleaseFocus (left over)");
-        g_telCleanup &= ~3;
+        if (g_telCleanup & 8) amSend(3, g_navFocus, false, "ReleaseFocus (left over)");
+        g_telCleanup &= ~11;
     }
     if (g_telCleanup & 4 && g_hf.attached()) {
         hfSendScenario(4, "AmxHandsfree_NAD", true, "left over");
@@ -2106,15 +2119,20 @@ int telFocusStep(TelFocus& f) {
     }
     if (f.error) { telFocusDown(f, "ErrorAudio"); return -1; }
     if (f.step == 1) {
+        const long long waitMs = f.source == 0x1a ? 1500 : 3000;
         if (f.startAudio) {
             if (!amSend(4, f, false, "MakeAudible")) { telFocusDown(f, "MakeAudible not sent"); return -1; }
             f.step = 2;
             f.at = now;
-        } else if (now - f.at >= 3000) { telFocusDown(f, "no StartAudio in 3 s"); return -1; }
+        } else if (now - f.at >= waitMs) {
+            telFocusDown(f, f.source == 0x1a ? "no StartAudio in 1.5 s" : "no StartAudio in 3 s");
+            return -2;   // timeout without StartAudio (distinct from ErrorAudio -1)
+        }
     } else if (f.step == 2) {
         if (f.setAudible) {
             f.step = 3;
-            printf("[Tel] %s up (connection %03X)\n", f.name, f.source == 0x80 ? 0x093 : 0x090);
+            printf("[Tel] %s up (connection %03X)\n", f.name,
+                   f.source == 0x80 ? 0x093 : f.source == 0x1a ? 0x058 : 0x090);
             return 1;
         }
         if (now - f.at >= 3000) { telFocusDown(f, "no SetAudible in 3 s"); return -1; }
@@ -2266,6 +2284,78 @@ void telIfNeeded() {
         snprintf(b, sizeof(b), "blocked %03x", foreign);   // its counter does not matter: taken as it is
         telHave(b);
     } else if (g_telRing.step == 0 && g_telCall.step == 0 && !g_nadHeld) telHave("none");
+}
+
+// --- Native BMW navigation announcement focus (eSRC_NAV_AUTO: 0x1a -> 0x01 -> ConnId 0x058) ---
+// Plays CarPlay navigation prompts on /input_mono_0 ("Prompter Announcement NAVI") under BMW's native navigation
+// audio focus so the car hardware-ducks music/radio and exposes its independent Navigation volume channel (grp 4).
+unsigned long g_navWantN = 0;
+void navHave(const char* line) {
+    static char last[32] = "";
+    static unsigned long lastN = ~0ul;
+    if (!strcmp(last, line) && lastN == g_navWantN) return;
+    if (strcmp(last, line)) printf("[Nav] -> nbt_carplay: %s\n", line);
+    snprintf(last, sizeof(last), "%s", line);
+    lastN = g_navWantN;
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", kNavHave);
+    if (FILE* f = fopen(tmp, "w")) {
+        fprintf(f, "%s %lu\n", line, g_navWantN);
+        fclose(f);
+        rename(tmp, kNavHave);
+    }
+}
+
+bool navWant() {
+    static bool lastWant = false;
+    static unsigned long counter = ~0ul;
+    static long long movedMs = 0;
+    char b[48] = "", what[16] = "";
+    unsigned long n = 0;
+    if (FILE* f = fopen(kNavWant, "r")) {
+        if (!fgets(b, sizeof(b), f)) b[0] = 0;
+        fclose(f);
+    }
+    if (sscanf(b, "%15s %lu", what, &n) != 2) what[0] = 0;
+    const bool want = !strcmp(what, "nav");
+    const long long now = nowMs();
+    if (n != counter || want != lastWant) { counter = n; lastWant = want; movedMs = now; }
+    g_navWantN = n;
+    if (want && now - movedMs >= 3000) {
+        static bool told = false;
+        if (!told) { told = true; printf("[Nav] nbt_carplay stopped refreshing nav-want (3 s): releasing\n"); }
+        return false;
+    }
+    return want;
+}
+
+void navIfNeeded() {
+    static bool lastWant = false, failed = false;
+    static int regTries = 0;
+    const bool cleaning = telCleanupStep();
+    const bool blocked = g_bmwMicBusy || g_telBusy || (g_navInTable && !g_navFocus.ours);
+    const bool want = !cleaning && !blocked && navWant();
+    if (want != lastWant) { lastWant = want; failed = false; regTries = 0; }
+    if (!want) telFocusDown(g_navFocus, blocked ? "call or factory nav active" : "nav prompt over");
+    const int st = telFocusStep(g_navFocus);
+    if (st == -2 && !g_amRegExplicit && !g_amRegLocked && regTries < 2) {
+        // Auto-probe DMMAudioManagement registration-id placement (header -> payload -> none) once per mode
+        g_amReg = (g_amReg + 1) % 3;
+        ++regTries;
+        printf("[Nav] StartAudio timed out: switching DMMAudioManagement reg mode to %s\n",
+               g_amReg == AM_REG_PAYLOAD ? "payload" : g_amReg == AM_REG_NONE ? "none" : "header");
+        failed = true;   // let current prompt fall back immediately; next prompt tests the new mode
+    } else if (st < 0) {
+        failed = true;
+    }
+    if (want) {
+        if (g_navFocus.step == 0 && !failed) {
+            if (!telFocusUp(g_navFocus)) { printf("[Nav] audio manager not attached\n"); failed = true; }
+        }
+        navHave(failed ? "nav failed" : g_navFocus.step == 3 ? "nav ok" : "nav waiting");
+        return;
+    }
+    if (g_navFocus.step == 0) navHave("none");
 }
 
 // --- BMW's voice control over Android Auto music (2026-11-20) ---
@@ -2646,14 +2736,16 @@ void onSource(const nbt::most::View& m, void*) {
     if (m.fkt != 0xC03 || m.len < 2) return;
     // {00 00} then per connection {id hi, id lo, state}: state 00 playing, 04 muted by an interrupting connection
     int s = -2, aux = -1, other = -1, call = -1;
-    bool interrupting = false, micBusy = false, ring093 = false, call090 = false;
+    bool interrupting = false, micBusy = false, ring093 = false, call090 = false, nav058 = false;
     unsigned foreign = 0;   // the CarPlay-only call mode's guard: a telephone connection not ours
     for (size_t i = 2; i + 2 < (size_t)m.len && i < 2 + 3 * 8; i += 3) {
         const unsigned id = (unsigned)m.data[i] << 8 | m.data[i + 1];
-        // our own ring / call connection (the CarPlay-only call mode): no call of the car's own, not interrupting
-        const bool ours = (id == 0x093 && g_telRing.ours) || (id == 0x090 && g_telCall.ours);
+        // our own ring / call / nav connection: no call of the car's own, not interrupting
+        const bool ours = (id == 0x093 && g_telRing.ours) || (id == 0x090 && g_telCall.ours) ||
+                          (id == 0x058 && g_navFocus.ours);
         if (id == 0x093) ring093 = true;
         if (id == 0x090) call090 = true;
+        if (id == 0x058) nav058 = true;
         if (id == g_auxSource && aux < 0) aux = m.data[i + 2];
         if (s == -2 && isMainSource(id)) s = (int)id;
         if (other < 0 && !isMainSource(id)) other = (int)id;
@@ -2665,6 +2757,8 @@ void onSource(const nbt::most::View& m, void*) {
     g_telForeign = foreign;
     g_telRing.inTable = ring093;
     g_telCall.inTable = call090;
+    g_navFocus.inTable = nav058;
+    g_navInTable = nav058;
     static uint8_t lastTable[24];
     static size_t lastLen = 0;
     const size_t n = m.len - 2 < sizeof(lastTable) ? m.len - 2 : sizeof(lastTable);
@@ -3018,14 +3112,19 @@ void onVolume(const nbt::most::View& m, void*) {
     if (m.len < 5) return;
     const long long now = nowMs();
     const unsigned level = be16(m.data + 1), kind = m.data[3], max = m.data[4] ? m.data[4] : 100;
-    const unsigned type = kind == 0 ? 1 : kind == 0x19 ? 2 : 0x100 + kind;
+    // C08 byte 3 is the minimum volume floor: 0x00 for entertainment, 0x19 (25%) for interrupting sources
+    // (navigation 0x058, telephone 0x090/0x093, browser 0x0b8). Distinguish telephone vs navigation from active table.
+    const bool telActive = g_bmwMicBusy || g_telCall.step == 3 || g_telRing.step == 3;
+    const bool navActive = g_navInTable || g_navFocus.step == 3 || g_navFocus.ours || g_promptBuilt;
+    const unsigned type = kind == 0 ? 1
+                        : kind == 0x19 ? (telActive ? 2 : navActive ? 3 : 2)
+                        : 0x100 + kind;
     if (level == 0 && now - g_muteKeyAt < 1000) g_muted = true;
     else if (level > 0) g_muted = false;
     // Only show the popup in response to user volume controls (knob, mute, wheel +/-); ignore unsolicited
     // C08 broadcasts that the audio master sends on source switches or prompt/call transitions.
     // Real volume steps arrive within ~150 ms; 100F sends a revert C08 (01 00 entertainment) ~500 ms after
-    // telephone volume adjustments (car 2026-12-09), so keep the post-key window tight (350 ms) and suppress
-    // entertainment (kind 0) C08 while a telephone call is active or right after a telephone volume step.
+    // telephone or navigation volume adjustments, so suppress entertainment revert while active or right after.
     const bool userVol = (now - g_volKeyAt < 350) || (now - g_muteKeyAt < 600) ||
                          (g_volKnobHeld && now - g_volKnobHeldAt < 10000) ||
                          (g_volWheelHeld && now - g_volWheelHeldAt < 10000);
@@ -3034,12 +3133,13 @@ void onVolume(const nbt::most::View& m, void*) {
             printf("[Volume] %u of %u (%02x %02x: ignored, no volume key)\n", level, max, m.data[0], kind);
         return;
     }
-    if (kind == 0 && (g_bmwMicBusy || now - g_telVolAt < 1500)) {
+    if (kind == 0 && (g_bmwMicBusy || now - g_telVolAt < 1500 || now - g_navVolAt < 1000)) {
         if (++ignored <= 40)
-            printf("[Volume] %u of %u (%02x %02x: ignored, entertainment during call)\n", level, max, m.data[0], kind);
+            printf("[Volume] %u of %u (%02x %02x: ignored, entertainment during interrupt)\n", level, max, m.data[0], kind);
         return;
     }
-    if (kind == 0x19) g_telVolAt = now;
+    if (type == 2) g_telVolAt = now;
+    else if (type == 3) g_navVolAt = now;
     char line[64], tmp[64];
     const int k = snprintf(line, sizeof(line), "%lu %u %u %d %u\n", ++n, level, max, g_muted ? 1 : 0, type);
     snprintf(tmp, sizeof(tmp), "%s.tmp", kVolumeFile);
@@ -3050,7 +3150,7 @@ void onVolume(const nbt::most::View& m, void*) {
     if (ok) rename(tmp, kVolumeFile);
     if (n <= 20 || (kind && n <= 200))
         printf("[Volume] %u of %u%s (%02x %02x: %s)\n", level, max, g_muted ? ", muted" : "", m.data[0], kind,
-               type == 1 ? "entertainment" : type == 2 ? "telephone" : "other");
+               type == 1 ? "entertainment" : type == 2 ? "telephone" : type == 3 ? "navigation" : "other");
 }
 
 void tripIfNeeded(nbt::most::Client& most) {
@@ -4438,15 +4538,19 @@ int main(int argc, char** argv) {
             g_siriPrepro = false;
         }
     }
-    if (g_telMode) {   // the CarPlay-only call mode: the audio manager for the ring / call focus
-        unlink(kTelHave);
-        unlink(kTelForeign);
+    if (!trace) {   // DMMAudioManagement: native nav announcement focus (0x1a -> 0x058) and CarPlay-only calls (0x80/0x15)
+        unlink(kNavHave);
+        if (g_telMode) {
+            unlink(kTelHave);
+            unlink(kTelForeign);
+        }
         telCleanupLoad();
         const char* reg = getenv("NBT_AM_REG");
+        if (reg && *reg) g_amRegExplicit = true;
         g_amReg = reg && !strcmp(reg, "payload") ? AM_REG_PAYLOAD : reg && !strcmp(reg, "none") ? AM_REG_NONE : AM_REG_HEADER;
         g_am.setCallbacks(&onAmAttached, &onAmData, NULL);
         if (!g_am.open("DMMAudioManagement", "AudioManagement", 1, 0))
-            printf("[Tel] no DSI client for the audio manager: the calls play in CarPlay's sound\n");
+            printf("[Tel] no DSI client for the audio manager: nav prompts and calls stay in CarPlay's mix\n");
     }
     unlink(kSourceFile);
     unlink(kOutWant);
@@ -4553,6 +4657,7 @@ int main(int argc, char** argv) {
         if (!trace && g_btAudio && g_telMode) btOwnIfNeeded(most);
         siriMicIfNeeded();
         if (g_telMode) telIfNeeded();
+        if (!trace) navIfNeeded();
         voiceIfNeeded();
         if (!trace) callSourceIfNeeded(most);
         callIfNeeded();
@@ -4569,6 +4674,8 @@ int main(int argc, char** argv) {
         }
     }
     unlink(kOutWant);
+    if (g_navFocus.step != 0 && g_navFocus.step != 4) { telFocusDown(g_navFocus, "nbt_knob exit"); usleep(150000); }
+    unlink(kNavHave);
     if (g_promptBuilt) { connectionCmd(most, 0x054, g_promptConn); unlink(kPromptReady); usleep(200000); }
     if (subscribed) { sourceNotification(most, false); usleep(200000); }
     if (trace && g_notify_n) { notifyAll(most, false); usleep(200000); }

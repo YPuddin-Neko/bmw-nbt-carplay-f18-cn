@@ -78,7 +78,7 @@ static void fresh(int rate)
     for (i = 0; i < Q_N; ++i) {
         free(g_q[i].buf);
         memset(&g_q[i], 0, sizeof(g_q[i]));
-        q_init(&g_q[i], i == Q_MEDIA ? "media" : "prompts", (unsigned)RATE * 4, 0);
+        q_init(&g_q[i], i == Q_MEDIA ? "media" : i == Q_NAV ? "nav" : "prompts", (unsigned)RATE * 4, 0);
     }
     memset(&g_rs, 0, sizeof(g_rs));
     memset(&g_prompt_rs, 0, sizeof(g_prompt_rs));
@@ -88,6 +88,9 @@ static void fresh(int rate)
     g_media_cut = 0;
     g_duck = 1.0;
     g_elsewhere = g_ready = 0;
+    g_nav_route = g_nav_ready = 0;
+    g_nav.rate = (unsigned)RATE;
+    lim_reset(&g_nav_lim, 1.0);
     g_gain_q12 = 4096;
 }
 
@@ -558,6 +561,36 @@ int main(void)
     no_click_check();
     crossover_checks();
     converted_checks();
+
+    /* Native 0x058 navigation prompter routing vs seamless mix fallback */
+    {
+        short main_out[2 * 256], nav_mono[256];
+        unsigned i;
+        fresh(MULTI_RATE);
+        for (i = 0; i < 256; ++i) {
+            q_push(&g_q[Q_MEDIA], 8000, 8000);
+            q_push(&g_q[Q_NAV], 12000, 12000);
+        }
+        g_nav_route = 1;
+        g_nav_ready = 1;
+        g_nav.rate = MULTI_RATE;
+        mix_main(main_out, 256);
+        check(g_q[Q_NAV].count == 256 && g_duck == 1.0 && main_out[2 * 200] == 8000,
+              "native nav active: main mix leaves Q_NAV untouched and does not software-duck media");
+        fill_nav_mono(nav_mono, 256);
+        check(g_q[Q_NAV].count == 0 && abs(nav_mono[200] - 12000) <= 2,
+              "native nav active: fill_nav_mono drains Q_NAV to mono /input_mono_0");
+
+        /* Fallback when focus is refused/unavailable (g_nav_route = 0): Q_NAV plays through main mix */
+        fresh(MULTI_RATE);
+        for (i = 0; i < 256; ++i)
+            q_push(&g_q[Q_NAV], 10000, 10000);
+        g_nav_route = 0;
+        g_nav_ready = 0;
+        mix_main(main_out, 256);
+        check(g_q[Q_NAV].count == 0 && abs(main_out[2 * 200] - 10000) <= 2,
+              "nav fallback: mix_main drains Q_NAV when native 0x058 channel is inactive");
+    }
 
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
